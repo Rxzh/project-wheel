@@ -40,8 +40,10 @@ case "$raw" in
     mkdir -p "$agy_dir" 2>/dev/null
 
     # Remote-control link of this conversation, when it has been turned on with
-    # /remote-control: https://antigravity.google.com/r/<instance>, where the
-    # instance is a per-process id with a version suffix ("…-v2").
+    # /remote-control:
+    #   https://antigravity.google.com/r/<instance>?p=c%2F<conversation>%3Fproject%3D<project>
+    # The instance is a per-process id with a version suffix ("…-v2"); without
+    # the p parameter the page lists every remote-controlled session.
     # agy exposes that id nowhere but in its log, so read it there: the
     # newest log that mentions the conversation, and in it the last time remote
     # control was started (or stopped). Skipped on PostToolUse, which fires often:
@@ -57,7 +59,12 @@ case "$raw" in
       if [ -n "$log" ]; then
         inst=$(grep -E 'Starting V2 remote control connection|Remote control disabled' "$log" 2>/dev/null | tail -n 1 \
           | sed -nE 's/.*\[remote-control-([0-9A-Za-z-]+)\] Starting.*/\1/p')
-        if [ -n "$inst" ]; then rc_url="https://antigravity.google.com/r/$inst"; else rc_url=""; fi
+        proj=$(grep 'project ID' "$log" 2>/dev/null | tail -n 1 | sed -nE 's/.*project ID[^:]*: *([0-9A-Za-z_.-]+).*/\1/p')
+        if [ -n "$inst" ]; then
+          rc_url="https://antigravity.google.com/r/$inst?p=c%2F$cid0%3Fproject%3D${proj:-default-cli-project}"
+        else
+          rc_url=""
+        fi
       fi
     fi
 
