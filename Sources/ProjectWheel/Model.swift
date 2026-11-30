@@ -56,6 +56,19 @@ struct SessionInfo: Identifiable {
     var title: String = ""
     var isFree = false          // created by hand in the menu; id is "free:<uuid>"
     var customName = ""         // user-chosen display name, if any
+    var entrypoint = ""         // registry: "cli", "claude-desktop"…
+    var engaged = false         // saw a hook event past a fresh SessionStart
+    var firstSeen = Date()      // when this app first heard of the session
+
+    /// A scheduled task is only recognisable by its first prompt, which follows
+    /// SessionStart by a couple of seconds. Until then a session Claude Desktop
+    /// just started (or one the registry has not described yet) stays hidden,
+    /// so that tasks never flash in the list.
+    var isHeld: Bool {
+        !isFree && !engaged && (entrypoint == "claude-desktop" || !registered)
+            && Date().timeIntervalSince(firstSeen) < SessionInfo.holdFor
+    }
+    static var holdFor: TimeInterval = 15
 
     var projectName: String {
         if !customName.isEmpty { return customName }
@@ -112,7 +125,7 @@ final class Store: ObservableObject {
     /// Everything the list and the wheel show: sessions first (those that need
     /// you on top), then free projects, with user-chosen names applied.
     var sorted: [SessionInfo] {
-        let live = sessions.values.sorted {
+        let live = sessions.values.filter { !$0.isHeld }.sorted {
             if $0.status != $1.status { return $0.status.rawValue < $1.status.rawValue }
             return $0.statusSince > $1.statusSince
         }.map { s -> SessionInfo in
@@ -183,7 +196,7 @@ final class Store: ObservableObject {
         WindowManager.shared.detachAll(project: s.projectKey)
     }
 
-    var needsYouCount: Int { sessions.values.filter { $0.status.needsYou }.count }
+    var needsYouCount: Int { sessions.values.filter { $0.status.needsYou && !$0.isHeld }.count }
 
     // MARK: Hook events
 
@@ -205,12 +218,24 @@ final class Store: ObservableObject {
             sessions[sid] = nil
             return
         }
+        // Scheduled tasks (routines) run unattended: nobody is waiting on them.
+        // Claude Desktop starts them as ordinary interactive sessions, so the
+        // only thing that tells them apart is their first prompt.
+        if event == "UserPromptSubmit", sessions[sid]?.engaged != true,
+           let p = payload["prompt"] as? String, p.hasPrefix("<scheduled-task ") {
+            scheduledIds.insert(sid)
+        }
+        if scheduledIds.contains(sid) {
+            sessions[sid] = nil
+            return
+        }
         // Background jobs and spare sessions fire hooks too, but are not projects.
         if ignoredIds.contains(sid) { return }
         var s = sessions[sid] ?? SessionInfo(id: sid, host: host, isLocal: isLocal)
         guard when >= s.lastEventAt else { return }  // replayed or out-of-order line
         s.lastEventAt = when
         s.hasHookEvents = true
+        if event != "SessionStart" || (payload["source"] as? String ?? "startup") != "startup" { s.engaged = true }
         if let cwd = payload["cwd"] as? String, s.cwd.isEmpty || event == "SessionStart" { s.cwd = cwd }
         if let pane = obj["tmux"] as? String, !pane.isEmpty { s.tmuxPane = pane }
         if let t = payload["session_title"] as? String, !t.isEmpty { s.title = t }
@@ -282,6 +307,9 @@ final class Store: ObservableObject {
     /// conversation in it (registry `parkedJobId` matches the job's `jobId`).
     private var parkedByHost: [String: [String: String]] = [:]
     private var parkedIn: [String: String] { parkedByHost.values.reduce(into: [:]) { $0.merge($1) { a, _ in a } } }
+    /// Sessions whose first prompt was a scheduled task. Kept after SessionEnd:
+    /// the registry entry can outlive it.
+    private var scheduledIds = Set<String>()
 
     func applyRegistry(_ entries: [[String: Any]], host: String, isLocal: Bool) {
         var alive = Set<String>()
@@ -298,6 +326,10 @@ final class Store: ObservableObject {
                 ignored.insert(sid)
                 continue
             }
+            if scheduledIds.contains(sid) {
+                sessions[sid] = nil
+                continue
+            }
             // The job carries the conversation from now on, so its status is the session's.
             var o = o
             if let job = o["parkedJobId"] as? String, let j = jobs[job], let jsid = j["sessionId"] as? String {
@@ -310,6 +342,7 @@ final class Store: ObservableObject {
             var s = sessions[sid] ?? SessionInfo(id: sid, host: host, isLocal: isLocal)
             s.registered = true
             s.registryHost = host
+            s.entrypoint = (o["entrypoint"] as? String) ?? ""
             if isLocal { s.pid = Int32((o["pid"] as? Int) ?? 0) }
             // The launch directory identifies the project; hook cwd can drift with `cd`.
             if let cwd = o["cwd"] as? String, !cwd.isEmpty { s.cwd = cwd }

@@ -62,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Debug aid: print the state derived from the local journal and registry.
     private func dumpAndExit() -> Never {
+        SessionInfo.holdFor = 0  // a one-shot dump has no "later" to show held sessions in
         let j = LocalJournal { [store] line in store.apply(line: line, isLocal: true) }
         j.poll()
         store.refreshLocalRegistry()
