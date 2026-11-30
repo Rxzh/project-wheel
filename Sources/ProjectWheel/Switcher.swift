@@ -7,6 +7,7 @@ enum Switcher {
         .first { FileManager.default.isExecutableFile(atPath: $0) }
 
     static let claudeBundleID = "com.anthropic.claudefordesktop"
+    static let safariBundleID = "com.apple.Safari"
 
     /// Serial: two switches in a row must run one after the other, or the
     /// first one's hide/activate steps could land on top of the second.
@@ -29,8 +30,11 @@ enum Switcher {
             WindowManager.shared.focus(project: s.projectKey, keepApps: keepApps(s))
             if s.isLocal {
                 focusLocal(s)
+            } else if s.agent == .agy {
+                focusRemoteAgy(s)
+                Thread.sleep(forTimeInterval: 0.4)  // let Safari come forward first
             } else {
-                // Remote sessions are driven from Claude Desktop (remote control).
+                // Remote Claude sessions are driven from Claude Desktop (remote control).
                 // Its claude://code/<session id> deep link targets one session;
                 // without a remote-control id we can only bring the app forward.
                 if s.bridgeId.isEmpty {
@@ -52,12 +56,14 @@ enum Switcher {
         }
     }
 
-    /// The window that shows the session: Claude Desktop's main window for a
-    /// remote session, the Terminal window holding its tty for a local one.
+    /// The window that shows the session: Safari for a remote agy session,
+    /// Claude Desktop's main window for a remote Claude session, or the
+    /// Terminal window holding its tty for a local one.
     private static func sessionWindow(_ s: SessionInfo) -> (pid_t, CGWindowID)? {
         if s.isFree { return nil }
         if !s.isLocal {
-            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: claudeBundleID).first,
+            let bundleID = s.agent == .agy ? safariBundleID : claudeBundleID
+            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first,
                   let id = WindowManager.shared.mainWindowID(pid: app.processIdentifier) else { return nil }
             return (app.processIdentifier, id)
         }
@@ -101,7 +107,7 @@ enum Switcher {
     /// the process tree from the session, or from its tmux client, to the first
     /// regular app (iTerm2, Ghostty, VS Code…).
     private static func keepApps(_ s: SessionInfo) -> Set<String> {
-        guard s.isLocal else { return [claudeBundleID] }
+        guard s.isLocal else { return [s.agent == .agy ? safariBundleID : claudeBundleID] }
         var keep: Set<String> = ["com.apple.Terminal"]
         var starts: [pid_t] = s.pid != 0 ? [s.pid] : []
         if !s.tmuxPane.isEmpty, let tmux = tmuxPath {
@@ -165,6 +171,43 @@ enum Switcher {
             end repeat
         end tell
         """)
+    }
+
+    /// Opens (or reuses an existing Safari tab for) a remote agy session's
+    /// Remote Control URL.
+    private static func focusRemoteAgy(_ s: SessionInfo) {
+        let cfg = AppConfig.load()
+        let url: String
+        if !s.remoteUrl.isEmpty {
+            url = s.remoteUrl
+        } else if let mapped = cfg.agyRemoteUrls?[s.registryHost] ?? cfg.agyRemoteUrls?[s.host], !mapped.isEmpty {
+            url = mapped
+        } else {
+            url = "https://antigravity.google"
+        }
+        let escapedURL = url.replacingOccurrences(of: "\"", with: "\\\"")
+        let escapedID = s.id.replacingOccurrences(of: "\"", with: "\\\"")
+        if !NSRunningApplication.runningApplications(withBundleIdentifier: safariBundleID).isEmpty {
+            var error: NSDictionary?
+            let res = NSAppleScript(source: """
+            tell application "Safari"
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        set u to URL of t
+                        if u starts with "\(escapedURL)" or ("\(escapedID)" is not "" and u contains "\(escapedID)") then
+                            set current tab of w to t
+                            set index of w to 1
+                            activate
+                            return true
+                        end if
+                    end repeat
+                end repeat
+                return false
+            end tell
+            """)?.executeAndReturnError(&error)
+            if error == nil, res?.booleanValue == true { return }
+        }
+        open(["-a", "Safari", url])
     }
 
     private static func appleScript(_ source: String) {

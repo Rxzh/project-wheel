@@ -33,7 +33,7 @@ cat > "$APP/Contents/Info.plist" <<'EOF'
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Project Wheel pilote Terminal pour amener au premier plan la fenêtre du projet choisi.</string>
+    <string>Project Wheel pilote Terminal et Safari pour amener au premier plan la fenêtre du projet choisi.</string>
 </dict>
 </plist>
 EOF

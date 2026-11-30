@@ -34,10 +34,16 @@ enum SessionStatus: Int {
     }
 }
 
+enum AgentKind: String {
+    case claude
+    case agy
+}
+
 struct SessionInfo: Identifiable {
     let id: String
     var host: String
     var isLocal: Bool
+    var agent: AgentKind = .claude
     var cwd: String = ""
     var status: SessionStatus = .waiting
     var statusSince: Date = Date()
@@ -52,7 +58,8 @@ struct SessionInfo: Identifiable {
     var pid: Int32 = 0          // local sessions only (from the registry)
     var registered = false      // present in its machine's session registry
     var registryHost = ""
-    var bridgeId = ""           // remote-control session id ("session_…"), if any
+    var bridgeId = ""           // Claude remote-control session id ("session_…"), if any
+    var remoteUrl = ""          // agy remote-control URL ("https://antigravity.google…"), if any
     var title: String = ""
     var isFree = false          // created by hand in the menu; id is "free:<uuid>"
     var customName = ""         // user-chosen display name, if any
@@ -104,6 +111,8 @@ struct SessionInfo: Identifiable {
 
 struct AppConfig: Codable {
     var remotes: [String] = []
+    /// Optional per-host Antigravity Remote Control URLs (e.g. {"labdesktop": "https://antigravity.google.com/r/..."}).
+    var agyRemoteUrls: [String: String]? = nil
 
     static let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".project-wheel")
     static var url: URL { dir.appendingPathComponent("config.json") }
@@ -236,6 +245,8 @@ final class Store: ObservableObject {
         s.lastEventAt = when
         s.hasHookEvents = true
         if event != "SessionStart" || (payload["source"] as? String ?? "startup") != "startup" { s.engaged = true }
+        if let ag = obj["agent"] as? String, let kind = AgentKind(rawValue: ag) { s.agent = kind }
+        if let u = obj["remoteUrl"] as? String, !u.isEmpty { s.remoteUrl = u }
         if let cwd = payload["cwd"] as? String, s.cwd.isEmpty || event == "SessionStart" { s.cwd = cwd }
         if let pane = obj["tmux"] as? String, !pane.isEmpty { s.tmuxPane = pane }
         if let t = payload["session_title"] as? String, !t.isEmpty { s.title = t }
@@ -286,13 +297,32 @@ final class Store: ObservableObject {
     /// hooks miss. Local entries are read from disk; remote ones arrive through
     /// the SSH follower as a full snapshot per cycle.
     func refreshLocalRegistry() {
-        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions")
-        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        let entries: [[String: Any]] = files.filter { $0.pathExtension == "json" }.compactMap {
+        let claudeDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions")
+        let claudeFiles = (try? FileManager.default.contentsOfDirectory(at: claudeDir, includingPropertiesForKeys: nil)) ?? []
+        var entries: [[String: Any]] = claudeFiles.filter { $0.pathExtension == "json" }.compactMap {
             guard let data = try? Data(contentsOf: $0),
                   let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let pid = o["pid"] as? Int, kill(Int32(pid), 0) == 0 else { return nil }
             return o
+        }
+        let agyDir = AppConfig.dir.appendingPathComponent("agy-sessions")
+        let agyFiles = (try? FileManager.default.contentsOfDirectory(at: agyDir, includingPropertiesForKeys: nil)) ?? []
+        let now = Date()
+        for url in agyFiles where url.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: url),
+                  let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            let pid = (o["pid"] as? Int) ?? 0
+            if pid > 0 {
+                if kill(Int32(pid), 0) != 0 {
+                    try? FileManager.default.removeItem(at: url)
+                    continue
+                }
+            } else if let ms = o["statusUpdatedAt"] as? Double,
+                      now.timeIntervalSince(Date(timeIntervalSince1970: ms / 1000)) > staleAfter {
+                try? FileManager.default.removeItem(at: url)
+                continue
+            }
+            entries.append(o)
         }
         applyRegistry(entries, host: Self.localHost, isLocal: true)
     }
@@ -343,6 +373,8 @@ final class Store: ObservableObject {
             s.registered = true
             s.registryHost = host
             s.entrypoint = (o["entrypoint"] as? String) ?? ""
+            if let ag = o["agent"] as? String, let kind = AgentKind(rawValue: ag) { s.agent = kind }
+            if let u = o["remoteUrl"] as? String, !u.isEmpty { s.remoteUrl = u }
             if isLocal { s.pid = Int32((o["pid"] as? Int) ?? 0) }
             // The launch directory identifies the project; hook cwd can drift with `cd`.
             if let cwd = o["cwd"] as? String, !cwd.isEmpty { s.cwd = cwd }

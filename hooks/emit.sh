@@ -1,7 +1,7 @@
 #!/bin/sh
-# Project Wheel hook: append one slim JSON line per Claude Code hook event to a
-# per-machine journal. The Mac app tails this file (locally, or over SSH for
-# remote machines). Must stay fast and never fail the hook.
+# Project Wheel hook: append one slim JSON line per Claude Code or Antigravity
+# CLI (agy) hook event to a per-machine journal. The Mac app tails this file
+# (locally, or over SSH for remote machines). Must stay fast and never fail.
 #
 # Only the fields the app needs are kept, with long strings truncated: tool
 # inputs and outputs never reach the journal, and the file is private (0600).
@@ -11,38 +11,157 @@ journal="$dir/events.jsonl"
 mkdir -p "$dir" 2>/dev/null
 ts=$(date +%s)
 host=$(hostname -s 2>/dev/null || hostname)
+raw=$(cat)
 
-if [ -z "$PW_NO_JQ" ] && command -v jq >/dev/null 2>&1; then
-  jq -c --argjson ts "$ts" --arg host "$host" --arg tmux "${TMUX_PANE:-}" '
-    def clip: if type == "string" then .[0:500] else null end;
-    {ts: $ts, host: $host, tmux: $tmux,
-     payload: ({hook_event_name, session_id, cwd, source, reason,
-                notification_type, tool_name, session_title,
-                prompt: (.prompt | clip),
-                last_assistant_message: (.last_assistant_message | clip),
-                bg: ((.background_tasks // []) | length)}
-               | with_entries(select(.value != null)))}' >> "$journal" 2>/dev/null
-else
-  # No jq (e.g. Git Bash on Windows): extract the same fields textually.
-  # A JSON string body is a run of plain characters and complete escapes, so
-  # taking at most 500 of those units (2 x 250: BSD sed caps a repetition at 255) truncates without breaking an escape,
-  # and the extracted text can be re-emitted verbatim. A key can only match at
-  # the top level because quotes inside string values are escaped.
-  raw=$(tr -d '\n\r')
-  unit='([^"\\]|\\u[0-9a-fA-F]{4}|\\[^u])'
-  field() { printf '%s' "$raw" | sed -nE "s/.*\"$1\" *: *\"(${unit}{0,250}${unit}{0,250}).*/\1/p"; }
-  event=$(field hook_event_name)
-  extra=""
-  case "$event" in
-    UserPromptSubmit) extra=",\"prompt\":\"$(field prompt)\"" ;;
-    Stop) extra=",\"last_assistant_message\":\"$(field last_assistant_message)\"" ;;
-    PermissionRequest) extra=",\"tool_name\":\"$(field tool_name)\"" ;;
-    Notification) extra=",\"notification_type\":\"$(field notification_type)\"" ;;
-    SessionStart) extra=",\"source\":\"$(field source)\"" ;;
-  esac
-  printf '{"ts":%s,"host":"%s","tmux":"%s","payload":{"hook_event_name":"%s","session_id":"%s","cwd":"%s"%s}}\n' \
-    "$ts" "$host" "${TMUX_PANE:-}" "$event" "$(field session_id)" "$(field cwd)" "$extra" >> "$journal" 2>/dev/null
-fi
+# Detect Antigravity CLI (agy) payload: camelCase "hookEventName" + "conversationId".
+case "$raw" in
+  *\"hookEventName\"*)
+    # Always emit a valid JSON object for agy hooks.
+    printf '{}\n'
+
+    # Walk up the process tree to find the agy CLI (or its language server) PID.
+    agy_pid=0
+    p=$$
+    i=0
+    while [ "$i" -lt 16 ] && [ "$p" -gt 1 ]; do
+      comm=$(ps -o comm= -p "$p" 2>/dev/null | awk '{print $1}')
+      base=$(basename "$comm" 2>/dev/null)
+      case "$base" in
+        agy|agy-cli) agy_pid=$p; break ;;
+        language_server*) [ "$agy_pid" -eq 0 ] && agy_pid=$p ;;
+      esac
+      pp=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+      [ -z "$pp" ] && break
+      p=$pp
+      i=$((i + 1))
+    done
+
+    agy_dir="$dir/agy-sessions"
+    mkdir -p "$agy_dir" 2>/dev/null
+
+    # Resolve remote-control URL once at SessionStart (or reuse cached host URL).
+    rc_url=""
+    case "$raw" in
+      *\"SessionStart\"*)
+        if command -v agy >/dev/null 2>&1; then
+          rc_url=$(agy remote-control status 2>/dev/null | grep -Eo 'https://antigravity\.google[^[:space:]]+' | head -n 1)
+          [ -n "$rc_url" ] && printf '%s\n' "$rc_url" > "$dir/agy-rc-url" 2>/dev/null
+        fi
+        ;;
+    esac
+    if [ -z "$rc_url" ] && [ -f "$dir/agy-rc-url" ]; then
+      rc_url=$(head -n 1 "$dir/agy-rc-url" 2>/dev/null)
+    fi
+
+    if [ -z "$PW_NO_JQ" ] && command -v jq >/dev/null 2>&1; then
+      printf '%s' "$raw" | jq -c --argjson ts "$ts" --arg host "$host" --arg tmux "${TMUX_PANE:-}" --arg rc "$rc_url" '
+        def clip: if type == "string" then .[0:500] else null end;
+        def mapped_event:
+          if .hookEventName == "PreInvocation" then "UserPromptSubmit"
+          elif .hookEventName == "Stop" and .terminationReason == "ERROR" then "StopFailure"
+          else .hookEventName end;
+        {ts: $ts, host: $host, tmux: $tmux, agent: "agy",
+         remoteUrl: (if $rc != "" then $rc else null end),
+         payload: ({
+           hook_event_name: mapped_event,
+           session_id: .conversationId,
+           cwd: (.cwd // (.workspacePaths[0] // "")),
+           prompt: (if .hookEventName == "PreInvocation" then (.lastUserInput | clip) else null end),
+           bg: (if .hookEventName == "Stop" then (if .fullyIdle == false then 1 else 0 end) else null end)
+         } | with_entries(select(.value != null)))}
+        | with_entries(select(.value != null))' >> "$journal" 2>/dev/null
+
+      cid=$(printf '%s' "$raw" | jq -r '.conversationId // empty' 2>/dev/null)
+      if [ -n "$cid" ]; then
+        printf '%s' "$raw" | jq -c --argjson pid "$agy_pid" --argjson ms "$((ts * 1000))" --arg tmux "${TMUX_PANE:-}" --arg rc "$rc_url" '
+          def reg_status:
+            if .hookEventName == "PreInvocation" or .hookEventName == "PostToolUse" then "busy"
+            elif .hookEventName == "Stop" and .fullyIdle == false then "shell"
+            else "idle" end;
+          {sessionId: .conversationId,
+           agent: "agy",
+           kind: "interactive",
+           pid: $pid,
+           cwd: (.cwd // (.workspacePaths[0] // "")),
+           tmux: $tmux,
+           status: reg_status,
+           statusUpdatedAt: $ms,
+           remoteUrl: $rc}' > "$agy_dir/$cid.json.tmp" 2>/dev/null && mv "$agy_dir/$cid.json.tmp" "$agy_dir/$cid.json" 2>/dev/null
+      fi
+    else
+      # Fallback without jq (e.g. Git Bash on Windows)
+      flat=$(printf '%s' "$raw" | tr -d '\n\r')
+      unit='([^"\\]|\\u[0-9a-fA-F]{4}|\\[^u])'
+      field() { printf '%s' "$flat" | sed -nE "s/.*\"$1\" *: *\"(${unit}{0,250}${unit}{0,250}).*/\1/p"; }
+      ev=$(field hookEventName)
+      cid=$(field conversationId)
+      cwd=$(field cwd)
+      mapped="$ev"
+      extra=""
+      reg_st="idle"
+      case "$ev" in
+        PreInvocation)
+          mapped="UserPromptSubmit"
+          extra=",\"prompt\":\"$(field lastUserInput)\""
+          reg_st="busy"
+          ;;
+        PostToolUse)
+          reg_st="busy"
+          ;;
+        Stop)
+          case "$flat" in
+            *\"terminationReason\"*:*\"ERROR\"*) mapped="StopFailure" ;;
+          esac
+          case "$flat" in
+            *\"fullyIdle\"*:*false*) extra=",\"bg\":1"; reg_st="shell" ;;
+            *) extra=",\"bg\":0" ;;
+          esac
+          ;;
+      esac
+      printf '{"ts":%s,"host":"%s","tmux":"%s","agent":"agy","remoteUrl":"%s","payload":{"hook_event_name":"%s","session_id":"%s","cwd":"%s"%s}}\n' \
+        "$ts" "$host" "${TMUX_PANE:-}" "$rc_url" "$mapped" "$cid" "$cwd" "$extra" >> "$journal" 2>/dev/null
+      if [ -n "$cid" ]; then
+        printf '{"sessionId":"%s","agent":"agy","kind":"interactive","pid":%s,"cwd":"%s","tmux":"%s","status":"%s","statusUpdatedAt":%s,"remoteUrl":"%s"}\n' \
+          "$cid" "$agy_pid" "$cwd" "${TMUX_PANE:-}" "$reg_st" "$((ts * 1000))" "$rc_url" > "$agy_dir/$cid.json.tmp" 2>/dev/null && mv "$agy_dir/$cid.json.tmp" "$agy_dir/$cid.json" 2>/dev/null
+      fi
+    fi
+    ;;
+
+  *)
+    # Claude Code hook payload (snake_case).
+    if [ -z "$PW_NO_JQ" ] && command -v jq >/dev/null 2>&1; then
+      printf '%s' "$raw" | jq -c --argjson ts "$ts" --arg host "$host" --arg tmux "${TMUX_PANE:-}" '
+        def clip: if type == "string" then .[0:500] else null end;
+        {ts: $ts, host: $host, tmux: $tmux,
+         payload: ({hook_event_name, session_id, cwd, source, reason,
+                    notification_type, tool_name, session_title,
+                    prompt: (.prompt | clip),
+                    last_assistant_message: (.last_assistant_message | clip),
+                    bg: ((.background_tasks // []) | length)}
+                   | with_entries(select(.value != null)))}' >> "$journal" 2>/dev/null
+    else
+      # No jq (e.g. Git Bash on Windows): extract the same fields textually.
+      # A JSON string body is a run of plain characters and complete escapes, so
+      # taking at most 500 of those units (2 x 250: BSD sed caps a repetition at 255) truncates without breaking an escape,
+      # and the extracted text can be re-emitted verbatim. A key can only match at
+      # the top level because quotes inside string values are escaped.
+      flat=$(printf '%s' "$raw" | tr -d '\n\r')
+      unit='([^"\\]|\\u[0-9a-fA-F]{4}|\\[^u])'
+      field() { printf '%s' "$flat" | sed -nE "s/.*\"$1\" *: *\"(${unit}{0,250}${unit}{0,250}).*/\1/p"; }
+      event=$(field hook_event_name)
+      extra=""
+      case "$event" in
+        UserPromptSubmit) extra=",\"prompt\":\"$(field prompt)\"" ;;
+        Stop) extra=",\"last_assistant_message\":\"$(field last_assistant_message)\"" ;;
+        PermissionRequest) extra=",\"tool_name\":\"$(field tool_name)\"" ;;
+        Notification) extra=",\"notification_type\":\"$(field notification_type)\"" ;;
+        SessionStart) extra=",\"source\":\"$(field source)\"" ;;
+      esac
+      printf '{"ts":%s,"host":"%s","tmux":"%s","payload":{"hook_event_name":"%s","session_id":"%s","cwd":"%s"%s}}\n' \
+        "$ts" "$host" "${TMUX_PANE:-}" "$event" "$(field session_id)" "$(field cwd)" "$extra" >> "$journal" 2>/dev/null
+    fi
+    ;;
+esac
 
 # Keep the journal bounded: past ~2 MB, keep the most recent 4000 lines.
 size=$(wc -c < "$journal" 2>/dev/null || echo 0)

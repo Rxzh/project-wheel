@@ -52,7 +52,11 @@ final class RemoteJournal {
     /// streams the journal, and every few seconds a snapshot of the session
     /// registry, one JSON object per line, closed by PW_REG_END.
     static let registrySnapshot =
-        "for f in ~/.claude/sessions/*.json; do [ -f \"$f\" ] && cat \"$f\" && echo; done; echo PW_REG_END"
+        "for f in ~/.claude/sessions/*.json; do [ -f \"$f\" ] && cat \"$f\" && echo; done; "
+        + "for f in ~/.project-wheel/agy-sessions/*.json; do [ -f \"$f\" ] || continue; "
+        + "pid=$(sed -nE 's/.*\"pid\" *: *([0-9]+).*/\\1/p' \"$f\"); "
+        + "if [ -z \"$pid\" ] || [ \"$pid\" = \"0\" ] || kill -0 \"$pid\" 2>/dev/null; then cat \"$f\"; echo; else rm -f \"$f\"; fi; done; "
+        + "echo PW_REG_END"
     /// A single foreground loop, deliberately without a background `tail -F`:
     /// on Windows (Git Bash under OpenSSH) such a child outlives the connection.
     /// The loop ends by itself when a write to the closed connection fails.

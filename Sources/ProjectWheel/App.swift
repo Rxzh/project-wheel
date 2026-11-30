@@ -82,7 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for line in lines { store.applyRemote(line: line, host: host) }
         }
         for s in store.sorted {
-            print("\(s.status.label)\t\(s.projectName)\t\(s.isFree ? "libre" : (s.isLocal ? "local" : s.host))\tpane=\(s.tmuxPane)\tbridge=\(s.bridgeId.prefix(14))\t\(s.reminder.prefix(70))")
+            print("\(s.status.label)\t\(s.projectName)\t\(s.isFree ? "libre" : (s.isLocal ? "local" : s.host))\tagent=\(s.agent.rawValue)\tpane=\(s.tmuxPane)\tbridge=\(s.bridgeId.prefix(14))\turl=\(s.remoteUrl)\t\(s.reminder.prefix(70))")
         }
         let wm = WindowManager.shared
         print("accessibility=\(wm.trusted) focusMode=\(wm.focusMode) attached=\(wm.windows.count)")
@@ -150,7 +150,7 @@ struct SessionList: View {
                 Divider()
             }
             if store.sorted.isEmpty {
-                Text("Aucune session Claude Code active")
+                Text("Aucune session active")
                     .foregroundStyle(.secondary)
                     .padding(16)
             }
@@ -286,6 +286,12 @@ struct SessionRow: View {
                         Button("Annuler") { edit.editingKey = nil }
                     } else {
                         Text(session.projectName).font(.headline).lineLimit(1)
+                        if !session.isFree && session.agent == .agy {
+                            Text("agy")
+                                .font(.caption2)
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(.quaternary, in: Capsule())
+                        }
                         if !session.isLocal {
                             Text(session.host)
                                 .font(.caption2)

@@ -1,24 +1,30 @@
 # Project Wheel
 
-Menu-bar app for macOS that shows every Claude Code session you have running,
-local or on remote machines, and which ones are waiting for you.
+Menu-bar app for macOS that shows every Claude Code and Antigravity CLI (`agy`)
+session you have running, local or on remote machines, and which ones are waiting
+for you.
 
 ## How it works
 
-- **Hooks.** `hooks/emit.sh` is registered as a Claude Code hook on each machine.
+- **Hooks.** `hooks/emit.sh` is registered as a Claude Code hook (`~/.claude/settings.json`)
+  and an Antigravity CLI hook (`~/.gemini/config/hooks.json`) on each machine.
   It appends one JSON line per event (prompt submitted, turn finished, permission
   requested, session start/end) to `~/.project-wheel/events.jsonl`.
 - **Local sessions.** The app tails the local journal and reads
-  `~/.claude/sessions/*.json` (undocumented registry) for liveness, pid and tmux pane.
+  `~/.claude/sessions/*.json` (Claude Code) and `~/.project-wheel/agy-sessions/*.json`
+  (`agy`) for liveness, pid and tmux pane.
 - **Remote sessions.** For each host in `~/.project-wheel/config.json`, the app
   keeps one SSH connection open that streams the remote journal and, every few
-  seconds, a snapshot of the remote session registry. It reconnects on failure.
+  seconds, a snapshot of the remote session registries. It reconnects on failure.
   Hosts are names from `~/.ssh/config`, so ProxyJump works. The remote login
   shell must be bash (on Windows: OpenSSH Server with Git Bash as DefaultShell;
   the hook works without `jq` there).
 - **Switching.** Clicking a local session selects its tmux pane and raises the
-  Terminal window showing it. Remote sessions open Claude Desktop, on the
-  session itself when it has a remote-control id.
+  Terminal window showing it. Remote Claude sessions open Claude Desktop, on the
+  session itself when it has a remote-control id. Remote `agy` sessions open
+  their Remote Control link in Safari (reusing an existing tab when possible;
+  optional per-host URLs can be set via `"agyRemoteUrls"` in
+  `~/.project-wheel/config.json`).
 - **Attached windows.** ⌃⌥A captures the frontmost window and opens the wheel in
   attach mode: the centre names the window (app, title, current project) and
   choosing a sector attaches it to that project (choosing its current project
