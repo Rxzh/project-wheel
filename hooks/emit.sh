@@ -40,8 +40,9 @@ case "$raw" in
     mkdir -p "$agy_dir" 2>/dev/null
 
     # Remote-control link of this conversation, when it has been turned on with
-    # /remote-control: https://antigravity.google.com/r/<instance>?p=c%2F<conversation>.
-    # agy exposes the instance id nowhere but in its log, so read it there: the
+    # /remote-control: https://antigravity.google.com/r/<instance>, where the
+    # instance is a per-process id with a version suffix ("…-v2").
+    # agy exposes that id nowhere but in its log, so read it there: the
     # newest log that mentions the conversation, and in it the last time remote
     # control was started (or stopped). Skipped on PostToolUse, which fires often:
     # the link found at the last prompt is in the registry entry.
@@ -55,8 +56,8 @@ case "$raw" in
       log=$(grep -l "conversation $cid0" $(ls -t cli-*.log 2>/dev/null | head -n 5) /dev/null 2>/dev/null | head -n 1)
       if [ -n "$log" ]; then
         inst=$(grep -E 'Starting V2 remote control connection|Remote control disabled' "$log" 2>/dev/null | tail -n 1 \
-          | sed -nE 's/.*\[remote-control-([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})[^]]*\] Starting.*/\1/p')
-        if [ -n "$inst" ]; then rc_url="https://antigravity.google.com/r/$inst?p=c%2F$cid0"; else rc_url=""; fi
+          | sed -nE 's/.*\[remote-control-([0-9A-Za-z-]+)\] Starting.*/\1/p')
+        if [ -n "$inst" ]; then rc_url="https://antigravity.google.com/r/$inst"; else rc_url=""; fi
       fi
     fi
 
