@@ -65,6 +65,35 @@ def install_claude(uninstall):
     print(("removed from " if uninstall else "installed in ") + CLAUDE_SETTINGS)
 
 
+def windows_agy_command():
+    """On Windows, agy runs hook commands through cmd.exe, which can neither
+    expand $HOME nor execute a shell script: name Git Bash and the script by
+    absolute path. Short (8.3) paths keep the command free of spaces and
+    quotes, whose handling by cmd.exe is fragile."""
+    import ctypes
+
+    def short(path):
+        buf = ctypes.create_unicode_buffer(1024)
+        return buf.value if ctypes.windll.kernel32.GetShortPathNameW(path, buf, 1024) else path
+
+    def quoted(path):
+        return '"%s"' % path if " " in path else path
+
+    # Git's bin\bash.exe sets up the Unix tools' PATH; usr\bin\bash.exe does not.
+    candidates = [os.environ.get("CLAUDE_CODE_GIT_BASH_PATH", "")]
+    if os.environ.get("EXEPATH"):  # set by Git Bash to its bin directory
+        candidates.append(os.path.join(os.environ["EXEPATH"], "bash.exe"))
+    for var in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData"):
+        base = os.environ.get(var)
+        if base:
+            sub = ("Programs", "Git") if var == "LocalAppData" else ("Git",)
+            candidates.append(os.path.join(base, *sub, "bin", "bash.exe"))
+    bash = next((c for c in candidates if c and os.path.exists(c)), None)
+    if not bash:
+        sys.exit("Git Bash not found: install Git for Windows, or set CLAUDE_CODE_GIT_BASH_PATH")
+    return quoted(short(bash)) + " " + quoted(short(HOOK_DST).replace("\\", "/"))
+
+
 def install_agy(uninstall):
     hooks = {}
     if os.path.exists(AGY_HOOKS):
@@ -78,6 +107,9 @@ def install_agy(uninstall):
 
     if not uninstall:
         handler = {"type": "command", "command": COMMAND, "timeout": 5}
+        if os.name == "nt":
+            # Git Bash starts slowly: an event takes 2 to 3 s there.
+            handler = {"type": "command", "command": windows_agy_command(), "timeout": 10}
         hooks["project-wheel"] = {
             "SessionStart": [handler],
             "PreInvocation": [handler],

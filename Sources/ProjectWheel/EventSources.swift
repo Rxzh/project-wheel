@@ -55,7 +55,13 @@ final class RemoteJournal {
         "for f in ~/.claude/sessions/*.json; do [ -f \"$f\" ] && cat \"$f\" && echo; done; "
         + "for f in ~/.project-wheel/agy-sessions/*.json; do [ -f \"$f\" ] || continue; "
         + "pid=$(sed -nE 's/.*\"pid\" *: *([0-9]+).*/\\1/p' \"$f\"); "
-        + "if [ -z \"$pid\" ] || [ \"$pid\" = \"0\" ] || kill -0 \"$pid\" 2>/dev/null; then cat \"$f\"; echo; else rm -f \"$f\"; fi; done; "
+        + "if [ -n \"$pid\" ] && [ \"$pid\" != \"0\" ]; then kill -0 \"$pid\" 2>/dev/null; "
+        // No pid on Windows: there agy keeps its conversation's presence file
+        // locked for as long as it is open, so reading it fails.
+        + "elif [ -n \"$WINDIR\" ]; then l=~/.gemini/antigravity-cli/presence/$(basename \"$f\" .json).lock; "
+        + "[ -f \"$l\" ] && ! head -c 1 \"$l\" >/dev/null 2>&1; "
+        + "else :; fi; "
+        + "if [ $? -eq 0 ]; then cat \"$f\"; echo; else rm -f \"$f\"; fi; done; "
         + "echo PW_REG_END"
     /// A single foreground loop, deliberately without a background `tail -F`:
     /// on Windows (Git Bash under OpenSSH) such a child outlives the connection.

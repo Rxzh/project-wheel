@@ -39,18 +39,25 @@ case "$raw" in
     agy_dir="$dir/agy-sessions"
     mkdir -p "$agy_dir" 2>/dev/null
 
-    # Resolve remote-control URL once at SessionStart (or reuse cached host URL).
+    # Remote-control link of this conversation, when it has been turned on with
+    # /remote-control: https://antigravity.google.com/r/<instance>?p=c%2F<conversation>.
+    # agy exposes the instance id nowhere but in its log, so read it there: the
+    # newest log that mentions the conversation, and in it the last time remote
+    # control was started (or stopped). Skipped on PostToolUse, which fires often:
+    # the link found at the last prompt is in the registry entry.
+    one=$(printf '%s' "$raw" | tr -d '\n\r')
+    cid0=$(printf '%s' "$one" | sed -nE 's/.*"conversationId" *: *"([0-9A-Za-z-]+)".*/\1/p')
+    ev0=$(printf '%s' "$one" | sed -nE 's/.*"hookEventName" *: *"([A-Za-z]+)".*/\1/p')
     rc_url=""
-    case "$raw" in
-      *\"SessionStart\"*)
-        if command -v agy >/dev/null 2>&1; then
-          rc_url=$(agy remote-control status 2>/dev/null | grep -Eo 'https://antigravity\.google[^[:space:]]+' | head -n 1)
-          [ -n "$rc_url" ] && printf '%s\n' "$rc_url" > "$dir/agy-rc-url" 2>/dev/null
-        fi
-        ;;
-    esac
-    if [ -z "$rc_url" ] && [ -f "$dir/agy-rc-url" ]; then
-      rc_url=$(head -n 1 "$dir/agy-rc-url" 2>/dev/null)
+    [ -n "$cid0" ] && [ -f "$agy_dir/$cid0.json" ] && \
+      rc_url=$(sed -nE 's/.*"remoteUrl" *: *"([^"]*)".*/\1/p' "$agy_dir/$cid0.json" 2>/dev/null | head -n 1)
+    if [ -n "$cid0" ] && [ "$ev0" != "PostToolUse" ] && cd "$HOME/.gemini/antigravity-cli/log" 2>/dev/null; then
+      log=$(grep -l "conversation $cid0" $(ls -t cli-*.log 2>/dev/null | head -n 5) /dev/null 2>/dev/null | head -n 1)
+      if [ -n "$log" ]; then
+        inst=$(grep -E 'Starting V2 remote control connection|Remote control disabled' "$log" 2>/dev/null | tail -n 1 \
+          | sed -nE 's/.*\[remote-control-([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})[^]]*\] Starting.*/\1/p')
+        if [ -n "$inst" ]; then rc_url="https://antigravity.google.com/r/$inst?p=c%2F$cid0"; else rc_url=""; fi
+      fi
     fi
 
     if [ -z "$PW_NO_JQ" ] && command -v jq >/dev/null 2>&1; then
