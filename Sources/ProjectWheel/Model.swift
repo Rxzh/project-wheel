@@ -72,7 +72,10 @@ struct SessionInfo: Identifiable {
     /// just started (or one the registry has not described yet) stays hidden,
     /// so that tasks never flash in the list.
     var isHeld: Bool {
-        !isFree && !engaged && (entrypoint == "claude-desktop" || !registered)
+        // agy has no session-end event: its registry entry, written by the same
+        // hook as its events, is the only proof that a session is still open.
+        if agent == .agy && !registered && !isFree { return true }
+        return !isFree && !engaged && (entrypoint == "claude-desktop" || !registered)
             && Date().timeIntervalSince(firstSeen) < SessionInfo.holdFor
     }
     static var holdFor: TimeInterval = 15
@@ -427,6 +430,8 @@ final class Store: ObservableObject {
                 sessions[sid] = nil  // gone without a SessionEnd
             } else if !s.registered && now.timeIntervalSince(s.lastEventAt) > staleAfter {
                 sessions[sid] = nil
+            } else if !s.registered && s.agent == .agy && now.timeIntervalSince(s.firstSeen) > 30 {
+                sessions[sid] = nil  // closed: a replayed journal brought it back
             }
         }
     }
