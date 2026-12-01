@@ -223,6 +223,7 @@ final class Store: ObservableObject {
 
         // A conversation parked in a background job keeps going there: its
         // events belong to the interactive session that parked it.
+        let parked = parkedIn[sid] != nil
         if let parent = parkedIn[sid] {
             if event == "SessionEnd" { return }  // the job ends, the session stays
             sid = parent
@@ -235,9 +236,12 @@ final class Store: ObservableObject {
         // only thing that tells them apart is their first prompt.
         if event == "UserPromptSubmit", sessions[sid]?.engaged != true,
            let p = payload["prompt"] as? String, p.hasPrefix("<scheduled-task ") {
-            scheduledIds.insert(sid)
+            unattendedIds.insert(sid)
         }
-        if scheduledIds.contains(sid) {
+        // So do headless runs (claude -p, Agent SDK), which scripts and apps start.
+        // Not a job a session parked its conversation in: that one stands for the session.
+        if !parked, Self.isHeadless(obj["entry"] as? String) { unattendedIds.insert(sid) }
+        if unattendedIds.contains(sid) {
             sessions[sid] = nil
             return
         }
@@ -340,9 +344,14 @@ final class Store: ObservableObject {
     /// conversation in it (registry `parkedJobId` matches the job's `jobId`).
     private var parkedByHost: [String: [String: String]] = [:]
     private var parkedIn: [String: String] { parkedByHost.values.reduce(into: [:]) { $0.merge($1) { a, _ in a } } }
-    /// Sessions whose first prompt was a scheduled task. Kept after SessionEnd:
-    /// the registry entry can outlive it.
-    private var scheduledIds = Set<String>()
+    /// Sessions nobody sits in front of: their first prompt was a scheduled
+    /// task, or they run headless. Kept after SessionEnd: the registry entry
+    /// can outlive it, and a journal replay brings their events back.
+    private var unattendedIds = Set<String>()
+
+    /// Entrypoints of sessions started without a terminal: "sdk-cli" (claude -p),
+    /// "sdk-ts", "sdk-py".
+    static func isHeadless(_ entrypoint: String?) -> Bool { entrypoint?.hasPrefix("sdk-") == true }
 
     func applyRegistry(_ entries: [[String: Any]], host: String, isLocal: Bool) {
         var alive = Set<String>()
@@ -359,7 +368,9 @@ final class Store: ObservableObject {
                 ignored.insert(sid)
                 continue
             }
-            if scheduledIds.contains(sid) {
+            // The registry also knows the entrypoint, for hooks that do not report it.
+            if Self.isHeadless(o["entrypoint"] as? String) { unattendedIds.insert(sid) }
+            if unattendedIds.contains(sid) {
                 sessions[sid] = nil
                 continue
             }

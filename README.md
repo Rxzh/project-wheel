@@ -10,6 +10,8 @@ for you.
   and an Antigravity CLI hook (`~/.gemini/config/hooks.json`) on each machine.
   It appends one JSON line per event (prompt submitted, turn finished, permission
   requested, session start/end) to `~/.project-wheel/events.jsonl`.
+  Unattended sessions are left out: scheduled tasks, and headless runs
+  (`claude -p`, Agent SDK) that scripts and apps start.
 - **Local sessions.** The app tails the local journal and reads
   `~/.claude/sessions/*.json` (Claude Code) and `~/.project-wheel/agy-sessions/*.json`
   (`agy`) for liveness, pid and tmux pane.

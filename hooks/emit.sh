@@ -144,10 +144,13 @@ case "$raw" in
 
   *)
     # Claude Code hook payload (snake_case).
+    # How the session was started: "cli", "claude-desktop", or "sdk-cli" and the
+    # like for headless runs (claude -p, Agent SDK), which the app leaves out.
+    entry=$(printf '%s' "${CLAUDE_CODE_ENTRYPOINT:-}" | tr -cd 'A-Za-z0-9_-')
     if [ -z "$PW_NO_JQ" ] && command -v jq >/dev/null 2>&1; then
-      printf '%s' "$raw" | jq -c --argjson ts "$ts" --arg host "$host" --arg tmux "${TMUX_PANE:-}" '
+      printf '%s' "$raw" | jq -c --argjson ts "$ts" --arg host "$host" --arg tmux "${TMUX_PANE:-}" --arg entry "$entry" '
         def clip: if type == "string" then .[0:500] else null end;
-        {ts: $ts, host: $host, tmux: $tmux,
+        {ts: $ts, host: $host, tmux: $tmux, entry: $entry,
          payload: ({hook_event_name, session_id, cwd, source, reason,
                     notification_type, tool_name, session_title,
                     prompt: (.prompt | clip),
@@ -172,8 +175,8 @@ case "$raw" in
         Notification) extra=",\"notification_type\":\"$(field notification_type)\"" ;;
         SessionStart) extra=",\"source\":\"$(field source)\"" ;;
       esac
-      printf '{"ts":%s,"host":"%s","tmux":"%s","payload":{"hook_event_name":"%s","session_id":"%s","cwd":"%s"%s}}\n' \
-        "$ts" "$host" "${TMUX_PANE:-}" "$event" "$(field session_id)" "$(field cwd)" "$extra" >> "$journal" 2>/dev/null
+      printf '{"ts":%s,"host":"%s","tmux":"%s","entry":"%s","payload":{"hook_event_name":"%s","session_id":"%s","cwd":"%s"%s}}\n' \
+        "$ts" "$host" "${TMUX_PANE:-}" "$entry" "$event" "$(field session_id)" "$(field cwd)" "$extra" >> "$journal" 2>/dev/null
     fi
     ;;
 esac
