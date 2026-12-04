@@ -79,6 +79,9 @@ struct SessionInfo: Identifiable {
             && Date().timeIntervalSince(firstSeen) < SessionInfo.holdFor
     }
     static var holdFor: TimeInterval = 15
+    /// How long a session the registry does not list is kept: a new session's
+    /// first hook event can arrive before its registry entry is written.
+    static var unregisteredGrace: TimeInterval = 30
 
     var projectName: String {
         if !customName.isEmpty { return customName }
@@ -129,7 +132,41 @@ struct AppConfig: Codable {
 
 final class Store: ObservableObject {
     @Published private(set) var sessions: [String: SessionInfo] = [:]
-    @Published var remoteConnected: [String: Bool] = [:]
+    @Published var remoteConnected: [String: Bool] = [:] {
+        didSet {
+            let now = Date()
+            for (host, up) in remoteConnected {
+                if up { downSince[host] = nil } else if downSince[host] == nil { downSince[host] = now }
+            }
+        }
+    }
+    /// Since when each unreachable remote has been so.
+    private var downSince: [String: Date] = [:]
+    /// A remote that stays unreachable this long loses its sessions: nothing says
+    /// what they are doing any more. They come back when the connection does.
+    private let dropRemoteAfter: TimeInterval = 60
+    /// Remotes whose registry has listed a Claude session: there, a terminal
+    /// session without an entry is a closed one.
+    private var claudeRegistryHosts = Set<String>()
+    /// Set by the app: reconnects the remotes and reads the journals again.
+    var onRefresh: (() -> Void)?
+
+    /// Forget every session, so that only what the journals and registries
+    /// still vouch for comes back.
+    func reset() {
+        sessions.removeAll()
+        ignoredByHost.removeAll()
+        parkedByHost.removeAll()
+        pendingRegistry.removeAll()
+    }
+
+    /// Called every second: drop the sessions of remotes that stay unreachable.
+    func dropUnreachableRemotes() {
+        let now = Date()
+        let dead = Set(downSince.filter { now.timeIntervalSince($0.value) > dropRemoteAfter }.keys)
+        guard !dead.isEmpty, sessions.values.contains(where: { !$0.isLocal && dead.contains($0.registryHost) }) else { return }
+        sessions = sessions.filter { $0.value.isLocal || !dead.contains($0.value.registryHost) }
+    }
 
     /// Sessions with no registry entry (remote, Desktop…) are dropped after this much silence.
     private let staleAfter: TimeInterval = 12 * 3600
@@ -212,7 +249,9 @@ final class Store: ObservableObject {
 
     // MARK: Hook events
 
-    func apply(line: String, isLocal: Bool) {
+    /// `source` is the registry host the line came from: `localHost`, or the
+    /// SSH alias of a remote.
+    func apply(line: String, isLocal: Bool, source: String = Store.localHost) {
         guard let data = line.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let payload = obj["payload"] as? [String: Any],
@@ -248,12 +287,14 @@ final class Store: ObservableObject {
         // Background jobs and spare sessions fire hooks too, but are not projects.
         if ignoredIds.contains(sid) { return }
         var s = sessions[sid] ?? SessionInfo(id: sid, host: host, isLocal: isLocal)
+        if s.registryHost.isEmpty { s.registryHost = source }
         guard when >= s.lastEventAt else { return }  // replayed or out-of-order line
         s.lastEventAt = when
         s.hasHookEvents = true
         if event != "SessionStart" || (payload["source"] as? String ?? "startup") != "startup" { s.engaged = true }
         if let ag = obj["agent"] as? String, let kind = AgentKind(rawValue: ag) { s.agent = kind }
         if let u = obj["remoteUrl"] as? String, !u.isEmpty { s.remoteUrl = u }
+        if s.entrypoint.isEmpty, let e = obj["entry"] as? String { s.entrypoint = e }
         if let cwd = payload["cwd"] as? String, s.cwd.isEmpty || event == "SessionStart" { s.cwd = cwd }
         if let pane = obj["tmux"] as? String, !pane.isEmpty { s.tmuxPane = pane }
         if let t = payload["session_title"] as? String, !t.isEmpty { s.title = t }
@@ -354,6 +395,21 @@ final class Store: ObservableObject {
     static func isHeadless(_ entrypoint: String?) -> Bool { entrypoint?.hasPrefix("sdk-") == true }
 
     func applyRegistry(_ entries: [[String: Any]], host: String, isLocal: Bool) {
+        // One agy process holds one conversation at a time, but a new one
+        // (/clear, /resume) leaves the previous entry behind under the same pid:
+        // keep the most recent.
+        var newest: [Int: Double] = [:]
+        for o in entries where o["agent"] as? String == "agy" {
+            guard let pid = o["pid"] as? Int, pid > 0 else { continue }
+            newest[pid] = max(newest[pid] ?? 0, (o["statusUpdatedAt"] as? Double) ?? 0)
+        }
+        let entries = entries.filter { o in
+            guard o["agent"] as? String == "agy", let pid = o["pid"] as? Int, pid > 0 else { return true }
+            return ((o["statusUpdatedAt"] as? Double) ?? 0) >= (newest[pid] ?? 0)
+        }
+        if !isLocal, entries.contains(where: { $0["agent"] as? String != "agy" && $0["sessionId"] != nil }) {
+            claudeRegistryHosts.insert(host)
+        }
         var alive = Set<String>()
         var ignored = Set<String>()
         // Background jobs by job id, to follow conversations parked in them.
@@ -441,8 +497,16 @@ final class Store: ObservableObject {
                 sessions[sid] = nil  // gone without a SessionEnd
             } else if !s.registered && now.timeIntervalSince(s.lastEventAt) > staleAfter {
                 sessions[sid] = nil
-            } else if !s.registered && s.agent == .agy && now.timeIntervalSince(s.firstSeen) > 30 {
+            } else if !s.registered && s.agent == .agy && now.timeIntervalSince(s.firstSeen) > SessionInfo.unregisteredGrace {
                 sessions[sid] = nil  // closed: a replayed journal brought it back
+            } else if !s.registered && s.agent == .claude && s.entrypoint == "cli" && s.registryHost == host
+                        && (isLocal || claudeRegistryHosts.contains(host))
+                        && now.timeIntervalSince(s.firstSeen) > SessionInfo.unregisteredGrace {
+                // A terminal session that died without a SessionEnd (killed, crashed):
+                // every live one has a registry entry, so a replayed journal brought
+                // this one back. On a remote, only once its registry has proved
+                // that it lists Claude sessions (older Claude Code has none).
+                sessions[sid] = nil
             }
         }
     }
@@ -460,7 +524,7 @@ final class Store: ObservableObject {
         guard let data = line.data(using: .utf8),
               let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         if o["payload"] != nil {
-            apply(line: line, isLocal: false)
+            apply(line: line, isLocal: false, source: host)
         } else if o["sessionId"] != nil {
             pendingRegistry[host, default: []].append(o)
         }

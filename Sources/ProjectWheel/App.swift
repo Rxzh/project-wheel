@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             signalSources.append(src)
         }
         local = LocalJournal { [store] line in store.apply(line: line, isLocal: true) }
+        store.onRefresh = { [weak self] in self?.refresh() }
         tick()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.tick() }
 
@@ -54,15 +55,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         remotes.forEach { $0.stop() }
     }
 
+    /// Start over from the journals and registries: drops the sessions nothing
+    /// vouches for any more and reconnects the remotes without waiting.
+    private func refresh() {
+        store.reset()
+        local = LocalJournal { [store] line in store.apply(line: line, isLocal: true) }
+        local.poll()
+        let grace = SessionInfo.unregisteredGrace
+        SessionInfo.unregisteredGrace = 0
+        store.refreshLocalRegistry()
+        SessionInfo.unregisteredGrace = grace
+        remotes.forEach { $0.restart() }
+        wheelLog("refresh: \(store.sessions.count) local sessions, \(remotes.count) remotes reconnecting")
+    }
+
     private func tick() {
         local.poll()
         store.refreshLocalRegistry()
+        store.dropUnreachableRemotes()
         WindowManager.shared.refreshTrust()
     }
 
     /// Debug aid: print the state derived from the local journal and registry.
     private func dumpAndExit() -> Never {
         SessionInfo.holdFor = 0  // a one-shot dump has no "later" to show held sessions in
+        SessionInfo.unregisteredGrace = 0  // nor to drop unregistered ones in
         let j = LocalJournal { [store] line in store.apply(line: line, isLocal: true) }
         j.poll()
         store.refreshLocalRegistry()
@@ -186,6 +203,11 @@ struct SessionList: View {
                         .help(up ? "Connecté" : "Injoignable, nouvelle tentative en cours")
                 }
                 Spacer()
+                Button { store.onRefresh?() } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .help("Rafraîchir : relit les journaux, reconnecte les machines distantes et retire les sessions mortes")
                 Toggle("Mode focus", isOn: $windows.focusMode)
                     .toggleStyle(.switch)
                     .controlSize(.mini)

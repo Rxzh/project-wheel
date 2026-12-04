@@ -54,6 +54,10 @@ for you.
   each switch.
 - **Background work.** A session whose turn ended while background tasks are
   still running shows "Tourne en fond", not "À toi".
+- **Dead sessions.** A terminal session with no registry entry is dropped after
+  30 seconds, and the sessions of a remote that stays unreachable for a minute
+  are dropped until it reconnects. The ↻ button in the menu starts over from the
+  journals and registries and reconnects the remotes at once.
 - **Diagnostics.** `~/.project-wheel/app.log` records attachments, raises and layouts.
 
 ## Install

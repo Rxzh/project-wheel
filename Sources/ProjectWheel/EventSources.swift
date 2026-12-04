@@ -47,6 +47,16 @@ final class RemoteJournal {
     private var process: Process?
     private var buffer = LineBuffer()
     private var stopped = false
+    private var restarting = false
+    private var retry = 0  // a pending retry only fires if no restart came since
+
+    private func retryLater() {
+        retry += 1
+        let mine = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            if let self, mine == self.retry { self.start() }
+        }
+    }
 
     /// Runs in the remote login shell (bash, including Git Bash on Windows):
     /// streams the journal, and every few seconds a snapshot of the session
@@ -82,7 +92,7 @@ final class RemoteJournal {
     }
 
     func start() {
-        guard !stopped else { return }
+        guard !stopped, process?.isRunning != true else { return }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         p.arguments = [
@@ -110,12 +120,29 @@ final class RemoteJournal {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.onState(false)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 15) { self.start() }
+                if self.restarting {
+                    self.restarting = false
+                    self.start()
+                } else {
+                    self.retryLater()
+                }
             }
         }
         do { try p.run(); process = p } catch {
             onState(false)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.start() }
+            retryLater()
+        }
+    }
+
+    /// Reconnect now: drops the current connection, or skips the wait before
+    /// the next attempt.
+    func restart() {
+        if let p = process, p.isRunning {
+            restarting = true
+            p.terminate()
+        } else {
+            retry += 1
+            start()
         }
     }
 
