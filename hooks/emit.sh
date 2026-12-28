@@ -166,11 +166,22 @@ case "$raw" in
       flat=$(printf '%s' "$raw" | tr -d '\n\r')
       unit='([^"\\]|\\u[0-9a-fA-F]{4}|\\[^u])'
       field() { printf '%s' "$flat" | sed -nE "s/.*\"$1\" *: *\"(${unit}{0,250}${unit}{0,250}).*/\1/p"; }
+      # Number of entries in background_tasks: mark the array, reduce every string
+      # and then every nested object or array to one letter, and count what is
+      # left between the commas. Missing, null or empty gives 0.
+      bg_count() {
+        items=$(printf '%s' "$flat" | LC_ALL=C sed -nE \
+          -e 's/"background_tasks"[[:space:]]*:[[:space:]]*\[/<BG>/' -e 't found' -e 'd' -e ':found' \
+          -e 's/"([^"\\]|\\.)*"/s/g' -e 's/.*<BG>//' \
+          -e ':nested' -e 's/\{[^][{}]*\}|\[[^][{}]*\]/s/g' -e 't nested' \
+          -e 's/\].*//' -e 's/[[:space:]]//g' -e 's/[^,]+/s/g' -e 's/,//g' -e 'p')
+        echo "${#items}"
+      }
       event=$(field hook_event_name)
       extra=""
       case "$event" in
         UserPromptSubmit) extra=",\"prompt\":\"$(field prompt)\"" ;;
-        Stop) extra=",\"last_assistant_message\":\"$(field last_assistant_message)\"" ;;
+        Stop) extra=",\"last_assistant_message\":\"$(field last_assistant_message)\",\"bg\":$(bg_count)" ;;
         PermissionRequest) extra=",\"tool_name\":\"$(field tool_name)\"" ;;
         Notification) extra=",\"notification_type\":\"$(field notification_type)\"" ;;
         SessionStart) extra=",\"source\":\"$(field source)\"" ;;
