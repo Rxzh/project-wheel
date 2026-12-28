@@ -13,6 +13,57 @@ ts=$(date +%s)
 host=$(hostname -s 2>/dev/null || hostname)
 raw=$(cat)
 
+# Reads a JSON object and prints it on one line, with the strings (keys
+# included) of nested objects and arrays emptied, so that a textual search only
+# finds top-level keys. The paths in workspacePaths are kept. Splitting on
+# quotes, and dropping most of a long string (a field is cut at 500 characters,
+# 3000 bytes at most), keeps this fast on large tool outputs.
+top_level() {
+  tr -d '\n\r' | LC_ALL=C awk '
+    BEGIN { RS = "\"" }
+    NR > 1 {
+      if (in_string && escaped) {
+        if (show) printf "\""
+        if (size > 3000) show = 0
+      }
+      else {
+        printf "\""
+        in_string = !in_string
+        if (in_string) { show = depth == 1 || (depth == 2 && key == "workspacePaths"); size = 0; text = $0 }
+        else if (depth == 1) key = text
+      }
+    }
+    in_string {
+      if (show) printf "%s", $0
+      size += length($0)
+      escaped = match($0, /\\+$/) ? RLENGTH % 2 : 0
+      next
+    }
+    { printf "%s", $0; depth += gsub(/[[{]/, "&") - gsub(/[]}]/, "&") }'
+}
+
+# Without jq (e.g. Git Bash on Windows), fields are extracted textually from
+# $flat. string_after prints the JSON string that follows a pattern, cut at 500
+# characters without breaking an escape or a UTF-8 sequence, so it can be
+# re-emitted verbatim. It works on bytes, hence the C locale.
+string_after() {
+  printf '%s\n' "$flat" | LC_ALL=C sed -nE "s/.*$1\"(([^\"\\\\]|\\\\.)*)\".*/\1/p" | LC_ALL=C awk '{
+    n = length($0)
+    i = 1
+    for (c = 0; c < 500 && i <= n; c++) {
+      if (substr($0, i, 1) == "\\") {
+        # \n, \u00e9, or a pair such as \ud83d\ude00
+        i += substr($0, i + 1, 1) != "u" ? 2 : (substr($0, i + 2, 2) ~ /^[dD][89abAB]/ ? 12 : 6)
+      } else {
+        i++
+        while (i <= n && substr($0, i, 1) >= "\200" && substr($0, i, 1) < "\300") i++
+      }
+    }
+    printf "%s", substr($0, 1, i - 1)
+  }'
+}
+field() { string_after "\"$1\" *: *"; }
+
 # Detect Antigravity CLI (agy) payload: camelCase "hookEventName" + "conversationId".
 case "$raw" in
   *\"hookEventName\"*)
@@ -48,7 +99,7 @@ case "$raw" in
     # newest log that mentions the conversation, and in it the last time remote
     # control was started (or stopped). Skipped on PostToolUse, which fires often:
     # the link found at the last prompt is in the registry entry.
-    one=$(printf '%s' "$raw" | tr -d '\n\r')
+    one=$(printf '%s' "$raw" | top_level)
     cid0=$(printf '%s' "$one" | sed -nE 's/.*"conversationId" *: *"([0-9A-Za-z-]+)".*/\1/p')
     ev0=$(printf '%s' "$one" | sed -nE 's/.*"hookEventName" *: *"([A-Za-z]+)".*/\1/p')
     rc_url=""
@@ -105,12 +156,11 @@ case "$raw" in
       fi
     else
       # Fallback without jq (e.g. Git Bash on Windows)
-      flat=$(printf '%s' "$raw" | tr -d '\n\r')
-      unit='([^"\\]|\\u[0-9a-fA-F]{4}|\\[^u])'
-      field() { printf '%s' "$flat" | sed -nE "s/.*\"$1\" *: *\"(${unit}{0,250}${unit}{0,250}).*/\1/p"; }
+      flat=$(printf '%s' "$raw" | top_level)
       ev=$(field hookEventName)
       cid=$(field conversationId)
       cwd=$(field cwd)
+      [ -z "$cwd" ] && cwd=$(string_after '"workspacePaths" *: *\[ *')
       mapped="$ev"
       extra=""
       reg_st="idle"
@@ -124,13 +174,12 @@ case "$raw" in
           reg_st="busy"
           ;;
         Stop)
-          case "$flat" in
-            *\"terminationReason\"*:*\"ERROR\"*) mapped="StopFailure" ;;
-          esac
-          case "$flat" in
-            *\"fullyIdle\"*:*false*) extra=",\"bg\":1"; reg_st="shell" ;;
-            *) extra=",\"bg\":0" ;;
-          esac
+          [ "$(field terminationReason)" = "ERROR" ] && mapped="StopFailure"
+          if printf '%s' "$flat" | grep -qE '"fullyIdle" *: *false'; then
+            extra=",\"bg\":1"; reg_st="shell"
+          else
+            extra=",\"bg\":0"
+          fi
           ;;
       esac
       printf '{"ts":%s,"host":"%s","tmux":"%s","agent":"agy","remoteUrl":"%s","payload":{"hook_event_name":"%s","session_id":"%s","cwd":"%s"%s}}\n' \
@@ -159,13 +208,7 @@ case "$raw" in
                    | with_entries(select(.value != null)))}' >> "$journal" 2>/dev/null
     else
       # No jq (e.g. Git Bash on Windows): extract the same fields textually.
-      # A JSON string body is a run of plain characters and complete escapes, so
-      # taking at most 500 of those units (2 x 250: BSD sed caps a repetition at 255) truncates without breaking an escape,
-      # and the extracted text can be re-emitted verbatim. A key can only match at
-      # the top level because quotes inside string values are escaped.
-      flat=$(printf '%s' "$raw" | tr -d '\n\r')
-      unit='([^"\\]|\\u[0-9a-fA-F]{4}|\\[^u])'
-      field() { printf '%s' "$flat" | sed -nE "s/.*\"$1\" *: *\"(${unit}{0,250}${unit}{0,250}).*/\1/p"; }
+      flat=$(printf '%s' "$raw" | top_level)
       # Number of entries in background_tasks: mark the array, reduce every string
       # and then every nested object or array to one letter, and count what is
       # left between the commas. Missing, null or empty gives 0.
