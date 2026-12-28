@@ -41,7 +41,7 @@ final class StoreTests: XCTestCase {
 
     /// One journal line, `at` seconds from now.
     private func line(_ event: String, _ sid: String = "s", at: Double = 0, entry: String? = "cli",
-                      agent: String? = nil, _ payload: [String: Any] = [:]) -> String {
+                      agent: String? = nil, with payload: [String: Any] = [:]) -> String {
         var p: [String: Any] = ["hook_event_name": event, "session_id": sid, "cwd": "/work/app"]
         p.merge(payload) { $1 }
         var o: [String: Any] = ["ts": now + at, "host": "mac", "payload": p]
@@ -51,8 +51,8 @@ final class StoreTests: XCTestCase {
     }
 
     private func send(_ event: String, _ sid: String = "s", at: Double = 0, entry: String? = "cli",
-                      agent: String? = nil, _ payload: [String: Any] = [:]) {
-        store.apply(line: line(event, sid, at: at, entry: entry, agent: agent, payload), isLocal: true)
+                      agent: String? = nil, with payload: [String: Any] = [:]) {
+        store.apply(line: line(event, sid, at: at, entry: entry, agent: agent, with: payload), isLocal: true)
     }
 
     private func sendRemote(_ event: String, _ sid: String = "s", host: String = "lab", at: Double = 0) {
@@ -61,7 +61,7 @@ final class StoreTests: XCTestCase {
 
     /// One registry entry whose status changed `at` seconds from now.
     private func entry(_ sid: String = "s", status: String = "idle", at: Double = 0,
-                       _ more: [String: Any] = [:]) -> [String: Any] {
+                       with more: [String: Any] = [:]) -> [String: Any] {
         ["sessionId": sid, "status": status, "statusUpdatedAt": (now + at) * 1000, "cwd": "/work/app",
          "entrypoint": "cli", "kind": "interactive"].merging(more) { $1 }
     }
@@ -80,26 +80,26 @@ final class StoreTests: XCTestCase {
     // MARK: Status from hook events
 
     func testStatusFollowsATurn() {
-        send("SessionStart", ["source": "startup"])
+        send("SessionStart", with: ["source": "startup"])
         XCTAssertEqual(status, .waiting)
-        send("UserPromptSubmit", at: 1, ["prompt": "Fix\nthe bug"])
+        send("UserPromptSubmit", at: 1, with: ["prompt": "Fix\nthe bug"])
         XCTAssertEqual(status, .running)
         XCTAssertEqual(store.sessions["s"]?.lastPrompt, "Fix the bug")
-        send("PermissionRequest", at: 2, ["tool_name": "Bash"])
+        send("PermissionRequest", at: 2, with: ["tool_name": "Bash"])
         XCTAssertEqual(status, .needsPermission)
         XCTAssertEqual(store.sessions["s"]?.permissionTool, "Bash")
         send("PostToolUse", at: 3)
         XCTAssertEqual(status, .running)
-        send("Stop", at: 4, ["last_assistant_message": "Done", "bg": 0])
+        send("Stop", at: 4, with: ["last_assistant_message": "Done", "bg": 0])
         XCTAssertEqual(status, .waiting)
         XCTAssertEqual(store.sessions["s"]?.lastMessage, "Done")
     }
 
     func testStopWithBackgroundTasksIsNotWaitingForYou() {
-        send("Stop", ["bg": 2])
+        send("Stop", with: ["bg": 2])
         XCTAssertEqual(status, .background)
         XCTAssertEqual(store.needsYouCount, 0)
-        send("Stop", at: 1, ["bg": 0])
+        send("Stop", at: 1, with: ["bg": 0])
         XCTAssertEqual(status, .waiting)
         XCTAssertEqual(store.needsYouCount, 1)
     }
@@ -114,28 +114,28 @@ final class StoreTests: XCTestCase {
 
     func testCompactionKeepsTheSessionRunning() {
         send("UserPromptSubmit")
-        send("SessionStart", at: 1, ["source": "compact"])
+        send("SessionStart", at: 1, with: ["source": "compact"])
         XCTAssertEqual(status, .running)
-        send("SessionStart", at: 2, ["source": "resume"])
+        send("SessionStart", at: 2, with: ["source": "resume"])
         XCTAssertEqual(status, .waiting)
     }
 
     func testPermissionNotificationOnlyCountsWithoutPermissionRequests() {
         send("UserPromptSubmit")
-        send("Notification", at: 1, ["notification_type": "permission_prompt"])
+        send("Notification", at: 1, with: ["notification_type": "permission_prompt"])
         XCTAssertEqual(status, .needsPermission)
-        send("PermissionRequest", at: 2, ["tool_name": "Bash"])
+        send("PermissionRequest", at: 2, with: ["tool_name": "Bash"])
         send("PostToolUse", at: 3)
-        send("Notification", at: 4, ["notification_type": "permission_prompt"])
+        send("Notification", at: 4, with: ["notification_type": "permission_prompt"])
         XCTAssertEqual(status, .running, "a late notification must not undo the approval")
     }
 
     func testIdleNotificationOnlyEndsARunningTurn() {
         send("UserPromptSubmit")
-        send("Notification", at: 1, ["notification_type": "idle_prompt"])
+        send("Notification", at: 1, with: ["notification_type": "idle_prompt"])
         XCTAssertEqual(status, .waiting)
-        send("Stop", at: 2, ["bg": 1])
-        send("Notification", at: 3, ["notification_type": "idle_prompt"])
+        send("Stop", at: 2, with: ["bg": 1])
+        send("Notification", at: 3, with: ["notification_type": "idle_prompt"])
         XCTAssertEqual(status, .background)
     }
 
@@ -189,7 +189,7 @@ final class StoreTests: XCTestCase {
 
     func testSessionsThatNeedYouComeFirstThenTheMostRecent() {
         send("UserPromptSubmit", "running")
-        send("Stop", "background", ["bg": 1])
+        send("Stop", "background", with: ["bg": 1])
         send("StopFailure", "failed")
         send("Stop", "old", at: 1)
         send("Stop", "recent", at: 2)
@@ -210,7 +210,7 @@ final class StoreTests: XCTestCase {
     // MARK: Sessions held back or left out
 
     func testFreshUnregisteredSessionIsHeldUntilItsFirstPrompt() {
-        send("SessionStart", ["source": "startup"])
+        send("SessionStart", with: ["source": "startup"])
         XCTAssertEqual(shown, [])
         XCTAssertEqual(store.needsYouCount, 0)
         send("UserPromptSubmit", at: 1)
@@ -218,42 +218,42 @@ final class StoreTests: XCTestCase {
     }
 
     func testRegisteredTerminalSessionShowsAtOnce() {
-        send("SessionStart", ["source": "startup"])
+        send("SessionStart", with: ["source": "startup"])
         registry(entry())
         XCTAssertEqual(shown, ["s"])
     }
 
     func testDesktopSessionIsHeldEvenWhenRegistered() {
-        registry(entry(["entrypoint": "claude-desktop"]))
+        registry(entry(with: ["entrypoint": "claude-desktop"]))
         XCTAssertEqual(shown, [])
         SessionInfo.holdFor = -1
         XCTAssertEqual(shown, ["s"], "shown once the hold is over")
     }
 
     func testScheduledTaskNeverShows() {
-        send("SessionStart", entry: "claude-desktop", ["source": "startup"])
-        send("UserPromptSubmit", at: 1, entry: "claude-desktop", ["prompt": "<scheduled-task name=\"x\">"])
+        send("SessionStart", entry: "claude-desktop", with: ["source": "startup"])
+        send("UserPromptSubmit", at: 1, entry: "claude-desktop", with: ["prompt": "<scheduled-task name=\"x\">"])
         send("Stop", at: 2, entry: "claude-desktop")
-        registry(entry(["entrypoint": "claude-desktop"]))
+        registry(entry(with: ["entrypoint": "claude-desktop"]))
         XCTAssertNil(store.sessions["s"])
     }
 
     func testScheduledTaskTextInALaterPromptIsAnOrdinaryPrompt() {
-        send("UserPromptSubmit", ["prompt": "Hello"])
-        send("UserPromptSubmit", at: 1, ["prompt": "<scheduled-task name=\"x\">"])
+        send("UserPromptSubmit", with: ["prompt": "Hello"])
+        send("UserPromptSubmit", at: 1, with: ["prompt": "<scheduled-task name=\"x\">"])
         XCTAssertEqual(shown, ["s"])
     }
 
     func testHeadlessRunsNeverShow() {
         send("UserPromptSubmit", "hook", entry: "sdk-cli")
-        registry(entry("registry", ["entrypoint": "sdk-py"]))
+        registry(entry("registry", with: ["entrypoint": "sdk-py"]))
         send("Stop", "registry", at: 1, entry: nil)
         XCTAssertTrue(store.sessions.isEmpty)
     }
 
     func testBackgroundJobsNeverShow() {
         send("UserPromptSubmit", "job")
-        registry(entry("job", ["kind": "background", "jobId": "j"]))
+        registry(entry("job", with: ["kind": "background", "jobId": "j"]))
         XCTAssertNil(store.sessions["job"])
         send("Stop", "job", at: 1)
         XCTAssertNil(store.sessions["job"])
@@ -261,9 +261,9 @@ final class StoreTests: XCTestCase {
 
     func testConversationParkedInAJobStaysUnderItsSession() {
         send("Stop", "s")
-        send("UserPromptSubmit", "job", at: 1, ["prompt": "Go on"])
-        registry(entry("s", ["parkedJobId": "j"]),
-                 entry("job", status: "busy", at: 1, ["kind": "background", "jobId": "j"]))
+        send("UserPromptSubmit", "job", at: 1, with: ["prompt": "Go on"])
+        registry(entry("s", with: ["parkedJobId": "j"]),
+                 entry("job", status: "busy", at: 1, with: ["kind": "background", "jobId": "j"]))
         XCTAssertEqual(shown, ["s"])
         XCTAssertEqual(status, .running)
         XCTAssertEqual(store.sessions["s"]?.lastPrompt, "Go on")
@@ -276,7 +276,7 @@ final class StoreTests: XCTestCase {
     func testReplayedAgySessionShowsOnlyOnceRegistered() {
         send("UserPromptSubmit", entry: nil, agent: "agy")
         XCTAssertEqual(shown, [])
-        registry(entry(status: "busy", ["agent": "agy"]))
+        registry(entry(status: "busy", with: ["agent": "agy"]))
         XCTAssertEqual(shown, ["s"])
     }
 
@@ -328,7 +328,7 @@ final class StoreTests: XCTestCase {
         SessionInfo.unregisteredGrace = -1
         sendRemote("Stop")
         remoteRegistry()
-        remoteRegistry(entry("a", ["agent": "agy"]), entry("c", ["agent": "codex"]))
+        remoteRegistry(entry("a", with: ["agent": "agy"]), entry("c", with: ["agent": "codex"]))
         XCTAssertNotNil(store.sessions["s"], "nothing shows that this remote registers Claude sessions")
         remoteRegistry(entry("live"))
         XCTAssertEqual(shown, ["live"])
@@ -346,12 +346,12 @@ final class StoreTests: XCTestCase {
     }
 
     func testOnlyTheNewestConversationOfAnAgyProcessIsKept() {
-        registry(entry("old", at: 0, ["agent": "agy", "pid": 7]),
-                 entry("new", at: 1, ["agent": "agy", "pid": 7]),
-                 entry("other", at: 0, ["agent": "agy", "pid": 8]),
-                 entry("no-pid-1", at: 0, ["agent": "agy", "pid": 0]),
-                 entry("no-pid-2", at: 1, ["agent": "agy", "pid": 0]),
-                 entry("claude", at: 0, ["pid": 7]))
+        registry(entry("old", at: 0, with: ["agent": "agy", "pid": 7]),
+                 entry("new", at: 1, with: ["agent": "agy", "pid": 7]),
+                 entry("other", at: 0, with: ["agent": "agy", "pid": 8]),
+                 entry("no-pid-1", at: 0, with: ["agent": "agy", "pid": 0]),
+                 entry("no-pid-2", at: 1, with: ["agent": "agy", "pid": 0]),
+                 entry("claude", at: 0, with: ["pid": 7]))
         XCTAssertEqual(Set(shown), ["new", "other", "no-pid-1", "no-pid-2", "claude"])
     }
 
@@ -373,7 +373,7 @@ final class StoreTests: XCTestCase {
 
     func testResetForgetsEverySession() {
         send("Stop")
-        registry(entry("job", ["kind": "background"]))
+        registry(entry("job", with: ["kind": "background"]))
         store.reset()
         XCTAssertTrue(store.sessions.isEmpty)
         send("Stop", "job")
@@ -400,13 +400,13 @@ final class StoreTests: XCTestCase {
         p.waitUntilExit()
         let dead = Int(p.processIdentifier), live = Int(getpid())
         let files: [(String, [String: Any])] = [
-            (".claude/sessions/live.json", entry("claude-live", ["pid": live])),
-            (".claude/sessions/dead.json", entry("claude-dead", ["pid": dead])),
-            (".project-wheel/agy-sessions/live.json", entry("agy-live", ["agent": "agy", "pid": live])),
-            (".project-wheel/agy-sessions/dead.json", entry("agy-dead", ["agent": "agy", "pid": dead])),
-            (".project-wheel/codex-sessions/recent.json", entry("codex-recent", ["agent": "codex", "pid": 0])),
+            (".claude/sessions/live.json", entry("claude-live", with: ["pid": live])),
+            (".claude/sessions/dead.json", entry("claude-dead", with: ["pid": dead])),
+            (".project-wheel/agy-sessions/live.json", entry("agy-live", with: ["agent": "agy", "pid": live])),
+            (".project-wheel/agy-sessions/dead.json", entry("agy-dead", with: ["agent": "agy", "pid": dead])),
+            (".project-wheel/codex-sessions/recent.json", entry("codex-recent", with: ["agent": "codex", "pid": 0])),
             (".project-wheel/codex-sessions/silent.json",
-             entry("codex-silent", at: -13 * 3600, ["agent": "codex", "pid": 0])),
+             entry("codex-silent", at: -13 * 3600, with: ["agent": "codex", "pid": 0])),
         ]
         for (path, object) in files {
             let url = Self.home.appendingPathComponent(path)

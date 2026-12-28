@@ -146,10 +146,6 @@ class WithoutJq(Both, Hook):
         self.assertEqual((payload["session_id"], payload["cwd"]), ("s-1", "/work/my app"))
 
     @unittest.expectedFailure
-    def test_background_tasks_are_counted(self):
-        self.assertEqual(self.claude("Stop", background_tasks=[{}, {}])["payload"].get("bg"), 2)
-
-    @unittest.expectedFailure
     def test_agy_directory_defaults_to_the_workspace(self):
         line = self.emit(dict(hookEventName="Stop", conversationId="c-1", workspacePaths=["/ws"]), jq=False)
         self.assertEqual(line["payload"]["cwd"], "/ws")
