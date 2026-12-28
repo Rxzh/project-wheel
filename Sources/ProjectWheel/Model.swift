@@ -37,6 +37,7 @@ enum SessionStatus: Int {
 enum AgentKind: String {
     case claude
     case agy
+    case codex
 }
 
 struct SessionInfo: Identifiable {
@@ -72,9 +73,8 @@ struct SessionInfo: Identifiable {
     /// just started (or one the registry has not described yet) stays hidden,
     /// so that tasks never flash in the list.
     var isHeld: Bool {
-        // agy has no session-end event: its registry entry, written by the same
-        // hook as its events, is the only proof that a session is still open.
-        if agent == .agy && !registered && !isFree { return true }
+        // For agy and Codex only a live registry entry confirms a replayed event.
+        if agent != .claude && !registered && !isFree { return true }
         return !isFree && !engaged && (entrypoint == "claude-desktop" || !registered)
             && Date().timeIntervalSince(firstSeen) < SessionInfo.holdFor
     }
@@ -117,6 +117,7 @@ struct SessionInfo: Identifiable {
 
 struct AppConfig: Codable {
     var remotes: [String] = []
+    var codexHostIds: [String: String]? = nil
     /// Optional per-host Antigravity Remote Control URLs (e.g. {"labdesktop": "https://antigravity.google.com/r/..."}).
     var agyRemoteUrls: [String: String]? = nil
 
@@ -324,7 +325,7 @@ final class Store: ObservableObject {
             case "idle_prompt", "agent_needs_input", "elicitation_dialog": if s.status == .running { set(.waiting) }
             default: break
             }
-        case "Stop":
+        case "Stop", "Interrupt":
             if let m = payload["last_assistant_message"] as? String { s.lastMessage = Self.oneLine(m) }
             // With background tasks still running, Claude is not waiting for you:
             // it will be woken up when they finish.
@@ -353,10 +354,12 @@ final class Store: ObservableObject {
                   let pid = o["pid"] as? Int, kill(Int32(pid), 0) == 0 else { return nil }
             return o
         }
-        let agyDir = AppConfig.dir.appendingPathComponent("agy-sessions")
-        let agyFiles = (try? FileManager.default.contentsOfDirectory(at: agyDir, includingPropertiesForKeys: nil)) ?? []
         let now = Date()
-        for url in agyFiles where url.pathExtension == "json" {
+        let files = ["agy-sessions", "codex-sessions"].flatMap { name in
+            (try? FileManager.default.contentsOfDirectory(
+                at: AppConfig.dir.appendingPathComponent(name), includingPropertiesForKeys: nil)) ?? []
+        }
+        for url in files where url.pathExtension == "json" {
             guard let data = try? Data(contentsOf: url),
                   let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
             let pid = (o["pid"] as? Int) ?? 0
@@ -407,7 +410,7 @@ final class Store: ObservableObject {
             guard o["agent"] as? String == "agy", let pid = o["pid"] as? Int, pid > 0 else { return true }
             return ((o["statusUpdatedAt"] as? Double) ?? 0) >= (newest[pid] ?? 0)
         }
-        if !isLocal, entries.contains(where: { $0["agent"] as? String != "agy" && $0["sessionId"] != nil }) {
+        if !isLocal, entries.contains(where: { ($0["agent"] as? String ?? "claude") == "claude" && $0["sessionId"] != nil }) {
             claudeRegistryHosts.insert(host)
         }
         var alive = Set<String>()
@@ -497,7 +500,7 @@ final class Store: ObservableObject {
                 sessions[sid] = nil  // gone without a SessionEnd
             } else if !s.registered && now.timeIntervalSince(s.lastEventAt) > staleAfter {
                 sessions[sid] = nil
-            } else if !s.registered && s.agent == .agy && now.timeIntervalSince(s.firstSeen) > SessionInfo.unregisteredGrace {
+            } else if !s.registered && s.agent != .claude && now.timeIntervalSince(s.firstSeen) > SessionInfo.unregisteredGrace {
                 sessions[sid] = nil  // closed: a replayed journal brought it back
             } else if !s.registered && s.agent == .claude && s.entrypoint == "cli" && s.registryHost == host
                         && (isLocal || claudeRegistryHosts.contains(host))

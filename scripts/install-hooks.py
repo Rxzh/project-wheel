@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """Install (or remove with --uninstall) the Project Wheel hooks for Claude Code
-(~/.claude/settings.json) and Antigravity CLI (~/.gemini/config/hooks.json).
+(~/.claude/settings.json) Codex (~/.codex/hooks.json) and Antigravity CLI (~/.gemini/config/hooks.json).
 Idempotent; keeps any other hooks; writes a backup.
 
-Usage: install-hooks.py [--uninstall] [--claude-only | --agy-only]
+Usage: install-hooks.py [--uninstall] [--claude-only | --agy-only | --codex-only]
 The hook script is copied to ~/.project-wheel/emit.sh so the settings entry
 does not depend on where this repo lives.
 """
-import json, os, shutil, sys, time
+import argparse, shlex, json, os, shutil, sys, time
 
 CLAUDE_EVENTS = [
     "SessionStart", "SessionEnd", "UserPromptSubmit", "Stop", "StopFailure",
     "PermissionRequest", "Notification", "PostToolUse",
 ]
+CODEX_EVENTS = ["SessionStart", "SessionEnd", "UserPromptSubmit", "PermissionRequest",
+                "PostToolUse", "Stop", "Interrupt"]
+CODEX_SETTINGS = os.path.join(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"), "hooks.json")
 HOME = os.path.expanduser("~")
 WHEEL_DIR = os.path.join(HOME, ".project-wheel")
 HOOK_DST = os.path.join(WHEEL_DIR, "emit.sh")
@@ -21,8 +24,9 @@ CLAUDE_SETTINGS = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR", os.path.join(
 AGY_HOOKS = os.path.join(os.environ.get("GEMINI_CONFIG_DIR", os.path.join(HOME, ".gemini", "config")), "hooks.json")
 
 
-def is_ours(group):
-    return any("project-wheel/emit.sh" in h.get("command", "") for h in group.get("hooks", []))
+def is_ours(handler):
+    command = handler.get("command", "").replace(chr(92), "/")
+    return any(".project-wheel/" + name in command for name in ("emit.sh", "codex.py"))
 
 
 def write_json_atomic(path, data):
@@ -34,26 +38,28 @@ def write_json_atomic(path, data):
     os.replace(tmp, path)
 
 
-def install_claude(uninstall):
+def install_events(uninstall, path, events, command):
     settings = {}
-    if os.path.exists(CLAUDE_SETTINGS):
-        with open(CLAUDE_SETTINGS) as f:
+    if os.path.exists(path):
+        with open(path) as f:
             settings = json.load(f)
-        shutil.copy2(CLAUDE_SETTINGS, CLAUDE_SETTINGS + ".project-wheel-backup-%d" % time.time())
+        shutil.copy2(path, path + ".project-wheel-backup-%d" % time.time())
     elif uninstall:
         return
 
     hooks = settings.get("hooks", {})
     for event in list(hooks):
-        hooks[event] = [g for g in hooks[event] if not is_ours(g)]
+        for group in hooks[event]:
+            group["hooks"] = [h for h in group.get("hooks", []) if not is_ours(h)]
+        hooks[event] = [g for g in hooks[event] if g["hooks"]]
         if not hooks[event]:
             del hooks[event]
 
     if not uninstall:
-        events = [e for e in CLAUDE_EVENTS if e not in os.environ.get("PW_SKIP_EVENTS", "").split(",")]
+        events = [e for e in events if e not in os.environ.get("PW_SKIP_EVENTS", "").split(",")]
         for event in events:
             hooks.setdefault(event, []).append(
-                {"hooks": [{"type": "command", "command": COMMAND, "timeout": 5}]}
+                {"hooks": [{"type": "command", "command": command, "timeout": 5}]}
             )
 
     if hooks:
@@ -61,8 +67,8 @@ def install_claude(uninstall):
     else:
         settings.pop("hooks", None)
 
-    write_json_atomic(CLAUDE_SETTINGS, settings)
-    print(("removed from " if uninstall else "installed in ") + CLAUDE_SETTINGS)
+    write_json_atomic(path, settings)
+    print(("removed from " if uninstall else "installed in ") + path)
 
 
 def windows_agy_command():
@@ -122,21 +128,31 @@ def install_agy(uninstall):
 
 
 def main():
-    uninstall = "--uninstall" in sys.argv
-    claude_only = "--claude-only" in sys.argv
-    agy_only = "--agy-only" in sys.argv
-
-    if not uninstall:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--uninstall", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    for agent in ("claude", "agy", "codex"):
+        group.add_argument("--" + agent + "-only", dest="only", action="store_const", const=agent)
+    args = parser.parse_args()
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks")
+    if not args.uninstall:
         os.makedirs(WHEEL_DIR, exist_ok=True)
-        src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "emit.sh")
-        if os.path.exists(src):
-            shutil.copy2(src, HOOK_DST)
-        os.chmod(HOOK_DST, 0o755)
-
-    if not agy_only:
-        install_claude(uninstall)
-    if not claude_only:
-        install_agy(uninstall)
+        if args.only != "codex":
+            shutil.copy2(os.path.join(src, "emit.sh"), HOOK_DST)
+            os.chmod(HOOK_DST, 0o755)
+    if args.only in (None, "claude"):
+        install_events(args.uninstall, CLAUDE_SETTINGS, CLAUDE_EVENTS, COMMAND)
+    if args.only in (None, "agy"):
+        install_agy(args.uninstall)
+    if args.only in (None, "codex"):
+        dst = os.path.join(WHEEL_DIR, "codex.py")
+        if not args.uninstall:
+            shutil.copy2(os.path.join(src, "codex.py"), dst)
+        if os.name == "nt":
+            command = '& "%s" "%s"' % (sys.executable, dst)
+        else:
+            command = shlex.join([sys.executable, dst])
+        install_events(args.uninstall, CODEX_SETTINGS, CODEX_EVENTS, command)
 
 
 if __name__ == "__main__":

@@ -237,6 +237,64 @@ final class EditState: ObservableObject {
     @Published var newName = ""
 }
 
+private struct AgentBadge: View {
+    let agent: AgentKind
+
+    // The menu bar templates have different amounts of transparent padding.
+    private var iconSize: CGFloat {
+        switch agent {
+        case .codex: return 16
+        case .claude: return 21
+        case .agy: return 22
+        }
+    }
+
+    private static let icons: [AgentKind: NSImage] = {
+        #if SWIFT_PACKAGE
+        let bundle = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main : Bundle.module
+        #else
+        let bundle = Bundle.main
+        #endif
+        var images: [AgentKind: NSImage] = [:]
+        for agent in [AgentKind.codex, .claude, .agy] {
+            if let url = bundle.url(forResource: agent.rawValue, withExtension: "png", subdirectory: "Badges") {
+                images[agent] = NSImage(contentsOf: url)
+            }
+        }
+        return images
+    }()
+
+    private var name: String {
+        switch agent {
+        case .codex: return "Codex · OpenAI"
+        case .claude: return "Claude Code"
+        case .agy: return "Antigravity · agy"
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let icon = Self.icons[agent] {
+                Image(nsImage: icon)
+                    .renderingMode(.template)
+                    .resizable()
+                    .interpolation(.high)
+                    .foregroundStyle(.primary)
+                    .frame(width: iconSize, height: iconSize)
+                    .frame(width: 18, height: 18)
+            } else {
+                Text(agent.rawValue)
+                    .font(.caption2)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(.quaternary, in: Capsule())
+            }
+        }
+        .fixedSize()
+        .accessibilityLabel(name)
+        .help(name)
+    }
+}
+
 struct SessionRow: View {
     let session: SessionInfo
     let store: Store
@@ -300,6 +358,9 @@ struct SessionRow: View {
                 .frame(width: 6)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
+                    if !session.isFree {
+                        AgentBadge(agent: session.agent)
+                    }
                     if editing {
                         TextField("Nom du projet", text: $edit.text)
                             .textFieldStyle(.roundedBorder)
@@ -308,12 +369,6 @@ struct SessionRow: View {
                         Button("Annuler") { edit.editingKey = nil }
                     } else {
                         Text(session.projectName).font(.headline).lineLimit(1)
-                        if !session.isFree && session.agent == .agy {
-                            Text("agy")
-                                .font(.caption2)
-                                .padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(.quaternary, in: Capsule())
-                        }
                         if !session.isLocal {
                             Text(session.host)
                                 .font(.caption2)

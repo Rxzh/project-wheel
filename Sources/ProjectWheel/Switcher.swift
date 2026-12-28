@@ -7,6 +7,43 @@ enum Switcher {
         .first { FileManager.default.isExecutableFile(atPath: $0) }
 
     static let claudeBundleID = "com.anthropic.claudefordesktop"
+    static let chatGPTBundleID = "com.openai.codex"
+
+    private static func desktopBundle(_ agent: AgentKind) -> String {
+        switch agent {
+        case .agy: return safariBundleID
+        case .claude: return claudeBundleID
+        case .codex: return chatGPTBundleID
+        }
+    }
+
+    // ChatGPT remembers the host of threads already opened on this Mac.
+    private static func codexHost(_ s: SessionInfo) -> String? {
+        guard !s.isLocal else { return nil }
+        let hosts = AppConfig.load().codexHostIds
+        if let configured = hosts?[s.registryHost] ?? hosts?[s.host] { return configured }
+        let state = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".codex/.codex-global-state.json")
+        guard let data = try? Data(contentsOf: state),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let threads = obj["thread-project-membership-host-ids"] as? [String: String],
+              let host = threads[s.id], host != "local" else { return nil }
+        return host
+    }
+
+    static func codexURL(_ id: String, hostID: String?) -> URL? {
+        guard id.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil,
+              id != "new" else { return nil }
+        var link = URLComponents()
+        link.scheme = "codex"
+        link.host = "threads"
+        link.path = "/" + id
+        if let hostID, !hostID.isEmpty {
+            link.queryItems = [URLQueryItem(name: "hostId", value: hostID)]
+        }
+        return link.url
+    }
+
     static let safariBundleID = "com.apple.Safari"
 
     /// Serial: two switches in a row must run one after the other, or the
@@ -28,7 +65,14 @@ enum Switcher {
             // Hide the rest and raise the project's windows first, so the
             // session's own window, brought forward below, ends on top.
             WindowManager.shared.focus(project: s.projectKey, keepApps: keepApps(s))
-            if s.isLocal {
+            if s.agent == .codex && (!s.isLocal || s.entrypoint == "chatgpt") {
+                if let url = codexURL(s.id, hostID: codexHost(s)) {
+                    open(["-b", chatGPTBundleID, url.absoluteString])
+                } else {
+                    open(["-b", chatGPTBundleID])
+                }
+                Thread.sleep(forTimeInterval: 0.4)
+            } else if s.isLocal {
                 focusLocal(s)
             } else if s.agent == .agy {
                 focusRemoteAgy(s)
@@ -61,8 +105,8 @@ enum Switcher {
     /// Terminal window holding its tty for a local one.
     private static func sessionWindow(_ s: SessionInfo) -> (pid_t, CGWindowID)? {
         if s.isFree { return nil }
-        if !s.isLocal {
-            let bundleID = s.agent == .agy ? safariBundleID : claudeBundleID
+        if !s.isLocal || s.entrypoint == "chatgpt" {
+            let bundleID = desktopBundle(s.agent)
             guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first,
                   let id = WindowManager.shared.mainWindowID(pid: app.processIdentifier) else { return nil }
             return (app.processIdentifier, id)
@@ -107,7 +151,7 @@ enum Switcher {
     /// the process tree from the session, or from its tmux client, to the first
     /// regular app (iTerm2, Ghostty, VS Code…).
     private static func keepApps(_ s: SessionInfo) -> Set<String> {
-        guard s.isLocal else { return [s.agent == .agy ? safariBundleID : claudeBundleID] }
+        guard s.isLocal && s.entrypoint != "chatgpt" else { return [desktopBundle(s.agent)] }
         var keep: Set<String> = ["com.apple.Terminal"]
         var starts: [pid_t] = s.pid != 0 ? [s.pid] : []
         if !s.tmuxPane.isEmpty, let tmux = tmuxPath {

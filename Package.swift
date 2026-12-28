@@ -8,6 +8,7 @@ let package = Package(
         .executableTarget(
             name: "ProjectWheel",
             path: "Sources/ProjectWheel",
+            resources: [.copy("Badges")],
             // SkyLight (private): _SLPSSetFrontProcessWithOptions, used to bring
             // one window forward across Spaces.
             linkerSettings: [.unsafeFlags(["-F/System/Library/PrivateFrameworks", "-framework", "SkyLight"])]

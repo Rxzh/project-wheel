@@ -1,20 +1,39 @@
 # Project Wheel
 
-Menu-bar app for macOS that shows every Claude Code and Antigravity CLI (`agy`)
+Menu-bar app for macOS that shows every Claude Code, Codex and Antigravity CLI (`agy`)
 session you have running, local or on remote machines, and which ones are waiting
 for you.
+
+## Codex
+
+Run `python3 scripts/install-hooks.py --codex-only` with Python 3.8+ on each
+machine running Codex. In Codex, review and trust the Project Wheel commands
+with [`/hooks`](https://learn.chatgpt.com/docs/hooks), then start or resume a
+thread. Add `--uninstall` to remove the registrations.
+
+Connect the remote machine in ChatGPT on the Mac and list its SSH alias in
+`remotes` as usual. Project Wheel uses the host ID remembered by ChatGPT for
+the thread when available. Otherwise it opens the thread by ID alone. If ChatGPT
+cannot resolve it, set `"codexHostIds": {"lab": "<ChatGPT host ID>"}` in
+`~/.project-wheel/config.json` using the SSH alias as key and the `hostId`
+from a working thread link as value. This setting takes precedence.
+
+Local CLI sessions use the terminal or tmux. Without a detectable process ID
+(including on Windows), entries expire after 12 hours without an event if
+Codex misses SessionEnd.
 
 ## How it works
 
 - **Hooks.** `hooks/emit.sh` is registered as a Claude Code hook (`~/.claude/settings.json`)
   and an Antigravity CLI hook (`~/.gemini/config/hooks.json`) on each machine.
-  It appends one JSON line per event (prompt submitted, turn finished, permission
+  Codex uses `hooks/codex.py` via `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`).
+  Each hook appends one JSON line per event (prompt submitted, turn finished, permission
   requested, session start/end) to `~/.project-wheel/events.jsonl`.
   Unattended sessions are left out: scheduled tasks, and headless runs
   (`claude -p`, Agent SDK) that scripts and apps start.
 - **Local sessions.** The app tails the local journal and reads
   `~/.claude/sessions/*.json` (Claude Code) and `~/.project-wheel/agy-sessions/*.json`
-  (`agy`) for liveness, pid and tmux pane.
+  (`agy`) and `~/.project-wheel/codex-sessions/*.json` (Codex) for liveness, pid and tmux pane.
 - **Remote sessions.** For each host in `~/.project-wheel/config.json`, the app
   keeps one SSH connection open that streams the remote journal and, every few
   seconds, a snapshot of the remote session registries. It reconnects on failure.
@@ -23,7 +42,8 @@ for you.
   the hook works without `jq` there).
 - **Switching.** Clicking a local session selects its tmux pane and raises the
   Terminal window showing it. Remote Claude sessions open Claude Desktop, on the
-  session itself when it has a remote-control id. Remote `agy` sessions open
+  session itself when it has a remote-control id. Remote Codex threads open
+  in ChatGPT via `codex://threads/<id>`. Remote `agy` sessions open
   their Remote Control link in Safari (reusing an existing tab when possible;
   optional per-host URLs can be set via `"agyRemoteUrls"` in
   `~/.project-wheel/config.json`).
@@ -69,7 +89,7 @@ Requires macOS 14 or later (Apple Silicon or Intel).
 2. Move `ProjectWheel.app` to `/Applications`. The app is not notarized, so clear
    the quarantine flag before the first launch:
    `xattr -dr com.apple.quarantine /Applications/ProjectWheel.app`
-3. Install the hooks on each machine running Claude Code, from the unzipped folder:
+3. Install the hooks on each machine running an agent, from the unzipped folder:
    `python3 scripts/install-hooks.py`
 4. Optionally list remote hosts (see below), then open the app.
 

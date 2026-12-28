@@ -63,9 +63,11 @@ final class RemoteJournal {
     /// registry, one JSON object per line, closed by PW_REG_END.
     static let registrySnapshot =
         "for f in ~/.claude/sessions/*.json; do [ -f \"$f\" ] && cat \"$f\" && echo; done; "
-        + "for f in ~/.project-wheel/agy-sessions/*.json; do [ -f \"$f\" ] || continue; "
+        + "for f in ~/.project-wheel/agy-sessions/*.json ~/.project-wheel/codex-sessions/*.json; do [ -f \"$f\" ] || continue; "
         + "pid=$(sed -nE 's/.*\"pid\" *: *([0-9]+).*/\\1/p' \"$f\"); "
         + "if [ -n \"$pid\" ] && [ \"$pid\" != \"0\" ]; then kill -0 \"$pid\" 2>/dev/null; "
+        + "elif [ \"${f%/*}\" = \"$HOME/.project-wheel/codex-sessions\" ]; then "
+        + "test -n \"$(find \"$f\" -mmin -720 -print)\"; "
         // No pid on Windows: there agy keeps its conversation's presence file
         // locked for as long as it is open, so reading it fails.
         + "elif [ -n \"$WINDIR\" ]; then l=~/.gemini/antigravity-cli/presence/$(basename \"$f\" .json).lock; "
