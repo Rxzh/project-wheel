@@ -131,6 +131,9 @@ Builds with the Command Line Tools alone (no Xcode); `--universal` builds for
 both Apple Silicon and Intel. Debug the derived state with
 `build/ProjectWheel.app/Contents/MacOS/ProjectWheel --dump`.
 
+Tests: `swift test` for the session rules (needs Xcode) and
+`python3 -m unittest discover -s Tests` for the hooks (needs `jq`).
+
 ## Roadmap
 
 1. ~~Hooks and journal, local and remote~~

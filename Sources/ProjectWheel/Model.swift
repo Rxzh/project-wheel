@@ -145,7 +145,7 @@ final class Store: ObservableObject {
     private var downSince: [String: Date] = [:]
     /// A remote that stays unreachable this long loses its sessions: nothing says
     /// what they are doing any more. They come back when the connection does.
-    private let dropRemoteAfter: TimeInterval = 60
+    static var dropRemoteAfter: TimeInterval = 60
     /// Remotes whose registry has listed a Claude session: there, a terminal
     /// session without an entry is a closed one.
     private var claudeRegistryHosts = Set<String>()
@@ -164,7 +164,7 @@ final class Store: ObservableObject {
     /// Called every second: drop the sessions of remotes that stay unreachable.
     func dropUnreachableRemotes() {
         let now = Date()
-        let dead = Set(downSince.filter { now.timeIntervalSince($0.value) > dropRemoteAfter }.keys)
+        let dead = Set(downSince.filter { now.timeIntervalSince($0.value) > Self.dropRemoteAfter }.keys)
         guard !dead.isEmpty, sessions.values.contains(where: { !$0.isLocal && dead.contains($0.registryHost) }) else { return }
         sessions = sessions.filter { $0.value.isLocal || !dead.contains($0.value.registryHost) }
     }

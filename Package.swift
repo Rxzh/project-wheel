@@ -12,6 +12,11 @@ let package = Package(
             // SkyLight (private): _SLPSSetFrontProcessWithOptions, used to bring
             // one window forward across Spaces.
             linkerSettings: [.unsafeFlags(["-F/System/Library/PrivateFrameworks", "-framework", "SkyLight"])]
-        )
+        ),
+        .testTarget(
+            name: "ProjectWheelTests",
+            dependencies: ["ProjectWheel"],
+            path: "Tests/ProjectWheelTests"
+        ),
     ]
 )
