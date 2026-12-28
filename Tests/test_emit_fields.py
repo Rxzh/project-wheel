@@ -111,6 +111,35 @@ class Both:
         self.assertEqual(self.agy("PostToolUse")["remoteUrl"], url, "the log is not read on PostToolUse")
         self.assertFalse(self.agy("Stop").get("remoteUrl"))
 
+    def test_nested_keys_do_not_replace_the_session(self):
+        nested = {"session_id": "other", "cwd": "/other", "conversationId": "c-2",
+                  "text": 'a \\" }] \\', "list": [{"cwd": "/other"}]}
+        payload = self.claude("PostToolUse", tool_input=nested, tool_response=[nested])["payload"]
+        self.assertEqual((payload["hook_event_name"], payload["session_id"], payload["cwd"]),
+                         ("PostToolUse", "s-1", "/work/my app"))
+
+    def test_agy_nested_keys_do_not_replace_the_conversation(self):
+        nested = {"conversationId": "c-2", "cwd": "/other", "fullyIdle": False, "terminationReason": "ERROR"}
+        line = self.agy("Stop", fullyIdle=True, details=nested)
+        self.assertEqual(line["payload"], dict(hook_event_name="Stop", session_id="c-1", cwd="/work", bg=0))
+        self.assertEqual(self.registry()["status"], "idle")
+
+    def test_agy_directory_defaults_to_the_workspace(self):
+        line = self.emit(dict(hookEventName="Stop", conversationId="c-1", workspacePaths=["/w s", "/b"]), self.jq)
+        self.assertEqual(line["payload"]["cwd"], "/w s")
+        self.assertEqual(self.registry()["cwd"], "/w s")
+
+    def test_agy_stop_is_not_confused_by_other_fields(self):
+        line = self.agy("Stop", terminationReason="DONE", fullyIdle=True, other=False, last="ERROR")
+        self.assertEqual((line["payload"]["hook_event_name"], line["payload"]["bg"]), ("Stop", 0))
+
+    def test_truncation_keeps_whole_characters_in_any_locale(self):
+        payload = dict(hook_event_name="UserPromptSubmit", session_id="s-1", prompt="a" + "é😀" * 400)
+        for locale in ("C", "en_US.UTF-8"):
+            with self.subTest(locale):
+                self.assertEqual(self.emit(payload, self.jq, LC_ALL=locale)["payload"]["prompt"],
+                                 payload["prompt"][:500])
+
     def test_journal_is_bounded(self):
         self.dir.mkdir()
         self.journal.write_text("".join('{"n":%d,"pad":"%s"}\n' % (i, "x" * 400) for i in range(6000)))
@@ -126,43 +155,12 @@ class WithJq(Both, Hook):
         self.assertEqual(self.claude("Stop", background_tasks=[{}, {}])["payload"]["bg"], 2)
         self.assertEqual(self.claude("Stop")["payload"]["bg"], 0)
 
-    def test_agy_directory_defaults_to_the_workspace(self):
-        line = self.emit(dict(hookEventName="Stop", conversationId="c-1", workspacePaths=["/ws"]))
-        self.assertEqual(line["payload"]["cwd"], "/ws")
-
     def test_malformed_input_writes_nothing(self):
         self.assertIsNone(self.emit("not json"))
 
 
 class WithoutJq(Both, Hook):
     jq = False
-
-    # Known bugs of the fallback: with jq, each of these passes. Remove the
-    # marker along with the bug (a test that starts passing fails the run).
-
-    @unittest.expectedFailure
-    def test_nested_keys_do_not_replace_the_session(self):
-        payload = self.claude("PostToolUse", tool_input={"session_id": "other", "cwd": "/other"})["payload"]
-        self.assertEqual((payload["session_id"], payload["cwd"]), ("s-1", "/work/my app"))
-
-    @unittest.expectedFailure
-    def test_agy_directory_defaults_to_the_workspace(self):
-        line = self.emit(dict(hookEventName="Stop", conversationId="c-1", workspacePaths=["/ws"]), jq=False)
-        self.assertEqual(line["payload"]["cwd"], "/ws")
-
-    @unittest.expectedFailure
-    def test_agy_idle_is_not_confused_by_another_false(self):
-        self.assertEqual(self.agy("Stop", fullyIdle=True, other=False)["payload"]["bg"], 0)
-
-    @unittest.expectedFailure
-    def test_agy_error_is_not_confused_by_another_field(self):
-        line = self.agy("Stop", terminationReason="DONE", fullyIdle=True, other="ERROR")
-        self.assertEqual(line["payload"]["hook_event_name"], "Stop")
-
-    @unittest.expectedFailure
-    def test_truncation_keeps_whole_characters_in_the_c_locale(self):
-        payload = dict(hook_event_name="UserPromptSubmit", session_id="s-1", prompt="a" + "é" * 600)
-        self.emit(payload, jq=False, LC_ALL="C")
 
 
 if __name__ == "__main__":
