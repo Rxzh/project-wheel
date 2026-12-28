@@ -41,7 +41,8 @@ Codex misses SessionEnd.
   shell must be bash (on Windows: OpenSSH Server with Git Bash as DefaultShell;
   the hook works without `jq` there).
 - **Switching.** Clicking a local session selects its tmux pane and raises the
-  Terminal window showing it. Remote Claude sessions open Claude Desktop, on the
+  window showing it, in Terminal, iTerm2, Ghostty or VS Code (see
+  [Terminal apps](#terminal-apps)). Remote Claude sessions open Claude Desktop, on the
   session itself when it has a remote-control id. Remote Codex threads open
   in ChatGPT via `codex://threads/<id>`. Remote `agy` sessions open
   their Remote Control link in Safari (reusing an existing tab when possible;
@@ -79,6 +80,31 @@ Codex misses SessionEnd.
   are dropped until it reconnects. The ↻ button in the menu starts over from the
   journals and registries and reconnects the remotes at once.
 - **Diagnostics.** `~/.project-wheel/app.log` records attachments, raises and layouts.
+
+## Terminal apps
+
+What a switch, and a saved layout, can reach for a local session:
+
+| App | Raises | Layout | Needs |
+| --- | --- | --- | --- |
+| Terminal | window and tab | yes | Automation permission |
+| iTerm2 | window, tab and split pane | yes | Automation permission |
+| Ghostty | window, tab and split | yes | Ghostty 1.4, `macos-applescript` left on, Automation permission |
+| VS Code | window only | yes | Accessibility permission |
+
+macOS asks for the Automation permission on the first switch to each app.
+Saving or restoring a layout needs the Accessibility permission in every app.
+
+VS Code has no way to find or select a terminal from outside, so the window is
+picked by its title: the one with the session's folder, or a parent of it, open.
+This relies on the default `window.title` and separator, and on the window being
+on the current Space.
+
+When the window cannot be told apart (older Ghostty, two VS Code windows on
+folders of the same name…), the app comes forward as it is, and the session's
+window is left out of the layout. A detached tmux session still opens in
+Terminal, and with iTerm2's tmux integration (`tmux -CC`) the window raised is
+the one that started it.
 
 ## Install
 
