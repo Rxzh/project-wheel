@@ -321,6 +321,29 @@ final class WindowManager: ObservableObject {
         wheelLog("layout applied for \(project): \(moved)/\(frames.count) windows")
     }
 
+    /// The app's windows on the current Space, with their titles.
+    func windowTitles(pid: pid_t) -> [(id: CGWindowID, title: String)] {
+        let axApp = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(axApp, 1)
+        let wins: [AXUIElement] = Self.attribute(axApp, kAXWindowsAttribute) ?? []
+        return wins.compactMap { win in
+            var id: CGWindowID = 0
+            guard _AXUIElementGetWindow(win, &id) == .success, id != 0 else { return nil }
+            return (id, Self.attribute(win, kAXTitleAttribute) ?? "")
+        }
+    }
+
+    /// Off the main thread. Brings one window above every other app's. False
+    /// without the permission, or when the window is on another Space.
+    func raise(pid: pid_t, id: CGWindowID) -> Bool {
+        guard let win = axWindow(pid: pid, id: id) else { return false }
+        AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+        var psn = ProcessSerialNumber()
+        return GetProcessForPID(pid, &psn) == noErr
+            && _SLPSSetFrontProcessWithOptions(&psn, id, 0x200) == .success
+    }
+
     /// The window an app currently treats as its main one.
     func mainWindowID(pid: pid_t) -> CGWindowID? {
         let axApp = AXUIElementCreateApplication(pid)
