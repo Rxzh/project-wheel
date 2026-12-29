@@ -28,3 +28,12 @@ jobs:
       - name: Session rules
         if: ${{ !cancelled() }}
         run: swift test
+        env:
+          WHEEL_PREVIEW_DIR: ${{ runner.temp }}/wheel
+      - name: Pictures of the wheel
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheel
+          path: ${{ runner.temp }}/wheel
+          if-no-files-found: ignore
