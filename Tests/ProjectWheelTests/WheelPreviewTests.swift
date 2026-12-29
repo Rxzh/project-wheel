@@ -67,16 +67,21 @@ final class WheelPreviewTests: XCTestCase {
         try png.write(to: URL(fileURLWithPath: dir + "/\(name).png"))
     }
 
-    func testIdle() throws {
+    private func state(_ sessions: [SessionInfo], selected: Int? = nil) -> WheelState {
+        var slots = WheelSlots()
         let state = WheelState()
-        state.sessions = samples
-        try render(state, to: "idle")
+        state.places = slots.place(sessions)
+        state.selected = selected
+        return state
     }
 
-    func testSelected() throws {
-        let state = WheelState()
-        state.sessions = samples
-        state.selected = 1
-        try render(state, to: "selected")
+    func testIdle() throws { try render(state(samples), to: "idle") }
+
+    func testSelected() throws { try render(state(samples, selected: 1), to: "selected") }
+
+    func testTwoPages() throws {
+        let more = [session("blog", .running), session("dotfiles", .running), session("cv", .running),
+                    session("budget", .failed), session("recettes", .running)]
+        try render(state(samples + more), to: "two-pages")
     }
 }
