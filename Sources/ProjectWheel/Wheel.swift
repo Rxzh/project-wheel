@@ -294,8 +294,7 @@ struct WheelView: View {
 
     var body: some View {
         ZStack {
-            // Barely there: sets the wheel apart without hiding the work behind.
-            Color.black.opacity(0.08)
+            Color.black.opacity(0.01)
             // Text goes in the glass, which keeps it legible over any background.
             // Colours go on top: in the glass they blend with what they cover.
             ZStack {
@@ -358,6 +357,21 @@ struct WheelView: View {
     private static func angle(ofTurn place: Double) -> Angle { .degrees(place * 360 / Double(WheelSlots.perPage)) }
 }
 
+var wheelGlassTrial = 0
+struct TrialBlur: NSViewRepresentable {
+    let material: NSVisualEffectView.Material
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = material
+        v.blendingMode = .behindWindow
+        v.state = .active
+        let d = 2 * WheelController.radius
+        v.maskImage = NSImage(size: NSSize(width: d, height: d), flipped: false) { NSBezierPath(ovalIn: $0).fill(); return true }
+        return v
+    }
+    func updateNSView(_ v: NSVisualEffectView, context: Context) {}
+}
+
 /// Liquid Glass from macOS 26, a standard material before.
 struct WheelGlass: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
@@ -367,8 +381,18 @@ struct WheelGlass: ViewModifier {
         if #available(macOS 26, *) {
             // At this size regular glass turns almost black in the dark: tinted
             // clear glass lets the desktop through and stays legible.
-            content.glassEffect(colorScheme == .dark ? .clear.tint(Color(nsColor: .textBackgroundColor).opacity(0.6)) : .regular,
+            let base = Color(nsColor: .textBackgroundColor)
+            switch wheelGlassTrial {
+            case 1: content.glassEffect(.clear.tint(base.opacity(0.45)), in: .circle)
+            case 2: content.glassEffect(.clear.tint(base.opacity(0.75)), in: .circle)
+            case 3: content.background(base.opacity(0.35), in: Circle()).glassEffect(.clear, in: .circle)
+            case 4: content.background(base.opacity(0.5), in: Circle()).glassEffect(.clear, in: .circle)
+            case 5: content.background(TrialBlur(material: .hudWindow))
+            case 6: content.background(TrialBlur(material: .fullScreenUI))
+            case 7: content.background(TrialBlur(material: .popover))
+            default: content.glassEffect(colorScheme == .dark ? .clear.tint(Color(nsColor: .textBackgroundColor).opacity(0.6)) : .regular,
                                 in: .circle)
+            }
         } else {
             material(content)
         }

@@ -94,6 +94,16 @@ final class WheelPreviewTests: XCTestCase {
         shot.waitUntilExit()
     }
 
+    func testTrials() throws {
+        defer { wheelGlassTrial = 0 }
+        print("reduce transparency: \(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)")
+        for i in 1...7 {
+            wheelGlassTrial = i
+            try render(samples, selected: 1, to: "trial\(i)")
+            try render(samples, selected: 1, dark: true, overLight: true, to: "trial\(i)-dark")
+        }
+    }
+
     func testIdle() throws { try render(samples, to: "idle") }
     func testSelected() throws { try render(samples, selected: 1, to: "selected") }
     func testDark() throws { try render(samples, selected: 1, dark: true, to: "dark") }

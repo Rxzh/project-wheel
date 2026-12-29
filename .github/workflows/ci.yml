@@ -30,6 +30,16 @@ jobs:
         run: swift test
         env:
           WHEEL_PREVIEW_DIR: ${{ runner.temp }}/wheel
+      - name: Trial with less transparency
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          sudo defaults write com.apple.universalaccess reduceTransparency -bool true || true
+          defaults write com.apple.universalaccess reduceTransparency -bool true || true
+          defaults read com.apple.universalaccess reduceTransparency || true
+          swift test --skip-build --filter WheelPreviewTests
+        env:
+          WHEEL_PREVIEW_DIR: ${{ runner.temp }}/wheel/reduced
       - name: Pictures of the wheel
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
