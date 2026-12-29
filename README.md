@@ -48,6 +48,14 @@ Codex misses SessionEnd.
   their Remote Control link in Safari (reusing an existing tab when possible;
   optional per-host URLs can be set via `"agyRemoteUrls"` in
   `~/.project-wheel/config.json`).
+- **Places on the wheel.** Each project keeps its direction on the wheel whatever
+  its status, and finds it again when it comes back (`~/.project-wheel/wheel.json`).
+  The wheel holds eight projects per page: scroll or press Tab for the next page.
+  A dot per page at the bottom of the centre takes the colour of the most urgent
+  project waiting there. A project on a later page moves up when an earlier page
+  has room. Esc closes the wheel.
+  The wheel is drawn in Liquid Glass on macOS 26 and later, in a standard blurred
+  material before.
 - **Attached windows.** ⌃⌥A captures the frontmost window and opens the wheel in
   attach mode: the centre names the window (app, title, current project) and
   choosing a sector attaches it to that project (choosing its current project
