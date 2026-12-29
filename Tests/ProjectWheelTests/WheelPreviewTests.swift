@@ -83,6 +83,7 @@ final class WheelPreviewTests: XCTestCase {
         back.orderFrontRegardless()
         front.makeKeyAndOrderFront(nil)
         defer { front.orderOut(nil); back.orderOut(nil) }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency { print("\(name): transparency is reduced, so the glass is opaque") }
         if !front.isKeyWindow { print("\(name): not key, so the glass is drawn as a plain blur") }
         RunLoop.main.run(until: Date().addingTimeInterval(1))
 
@@ -92,16 +93,6 @@ final class WheelPreviewTests: XCTestCase {
         shot.arguments = ["-x", "-R\(Int(frame.minX)),\(Int(top)),\(Int(Self.side)),\(Int(Self.side))", dir + "/\(name).png"]
         try shot.run()
         shot.waitUntilExit()
-    }
-
-    func testTrials() throws {
-        defer { wheelGlassTrial = 0 }
-        print("reduce transparency: \(NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency)")
-        for i in 1...7 {
-            wheelGlassTrial = i
-            try render(samples, selected: 1, to: "trial\(i)")
-            try render(samples, selected: 1, dark: true, overLight: true, to: "trial\(i)-dark")
-        }
     }
 
     func testIdle() throws { try render(samples, to: "idle") }
