@@ -25,6 +25,13 @@ jobs:
       - uses: actions/checkout@v6
       - name: Hook tests
         run: python3 -m unittest discover -s Tests -v
+      # The runners reduce transparency, which would hide the glass in the pictures.
+      - name: Turn transparency on
+        continue-on-error: true
+        run: |
+          defaults write com.apple.universalaccess reduceTransparency -bool false || sudo defaults write com.apple.universalaccess reduceTransparency -bool false
+          defaults read com.apple.universalaccess reduceTransparency
+          killall cfprefsd universalaccessd Dock || true
       - name: Session rules
         if: ${{ !cancelled() }}
         run: swift test
