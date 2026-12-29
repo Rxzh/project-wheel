@@ -46,6 +46,11 @@ final class WheelPreviewTests: XCTestCase {
             .padding(24)
             .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
             .offset(x: -110, y: -80)
+            Text(String(repeating: "let session = store.sorted.first\nif session.needsYou { open(session) }\n", count: 7))
+                .font(.system(size: 13, design: .monospaced))
+                .padding(20)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+                .offset(x: 110, y: 110)
         }
     }
 
@@ -87,6 +92,15 @@ final class WheelPreviewTests: XCTestCase {
         shot.arguments = ["-x", "-R\(Int(frame.minX)),\(Int(top)),\(Int(Self.side)),\(Int(Self.side))", dir + "/\(name).png"]
         try shot.run()
         shot.waitUntilExit()
+    }
+
+    func testTrials() throws {
+        defer { wheelGlassTrial = 0 }
+        for i in 1...3 {
+            wheelGlassTrial = i
+            try render(samples, selected: 1, to: "trial\(i)")
+            try render(samples, selected: 1, dark: true, to: "trial\(i)-dark")
+        }
     }
 
     func testIdle() throws { try render(samples, to: "idle") }

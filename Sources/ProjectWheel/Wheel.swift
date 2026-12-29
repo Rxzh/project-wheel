@@ -296,22 +296,21 @@ struct WheelView: View {
         ZStack {
             // Barely there: sets the wheel apart without hiding the work behind.
             Color.black.opacity(0.08)
+            // Text goes in the glass, which keeps it legible over any background.
+            // Colours go on top: in the glass they blend with what they cover.
             ZStack {
-                lens
-                ForEach(0..<WheelSlots.perPage, id: \.self) { i in
-                    if let s = state.session(at: i) {
-                        let a = Self.angle(ofTurn: Double(i))
-                        ProjectItem(session: s, selected: state.selected == i)
-                            .offset(x: Self.orbit * sin(a.radians), y: -Self.orbit * cos(a.radians))
-                            .id(s.id)
-                            .transition(.opacity)
-                    }
-                }
+                places { s, _ in ProjectName(session: s) }
                 centre.frame(width: 196)
-                if state.pageCount > 1 { PageDots(state: state).offset(y: 108) }
             }
             .frame(width: 2 * WheelController.radius, height: 2 * WheelController.radius)
             .wheelGlass()
+            .overlay {
+                ZStack {
+                    lens
+                    places { s, i in ProjectIcon(session: s, selected: state.selected == i) }
+                    if state.pageCount > 1 { PageDots(state: state).offset(y: 108) }
+                }
+            }
             .scaleEffect(state.shown || reduceMotion ? 1 : 0.9)
             .animation(.spring(duration: 0.28, bounce: 0.2), value: state.shown)
             .position(state.center)
@@ -320,11 +319,23 @@ struct WheelView: View {
         .onTapGesture(perform: onClick)
     }
 
+    private func places<Item: View>(@ViewBuilder _ item: @escaping (SessionInfo, Int) -> Item) -> some View {
+        ForEach(0..<WheelSlots.perPage, id: \.self) { i in
+            if let s = state.session(at: i) {
+                let a = Self.angle(ofTurn: Double(i)).radians
+                item(s, i)
+                    .offset(x: Self.orbit * sin(a), y: -Self.orbit * cos(a))
+                    .id(s.id)
+                    .transition(.opacity)
+            }
+        }
+    }
+
     /// Slides around the wheel to the project aimed at.
     private var lens: some View {
         let a = Self.angle(ofTurn: Double(state.lensPlace))
         return RoundedRectangle(cornerRadius: 28, style: .continuous)
-            .fill(.primary.opacity(0.09))
+            .fill(Color.primary.opacity(0.1))
             .frame(width: 112, height: 96)
             .rotationEffect(-a)
             .offset(y: -Self.orbit)
@@ -347,12 +358,19 @@ struct WheelView: View {
     private static func angle(ofTurn place: Double) -> Angle { .degrees(place * 360 / Double(WheelSlots.perPage)) }
 }
 
+var wheelGlassTrial = 0
+
 extension View {
     /// Liquid Glass from macOS 26, a standard material before.
     @ViewBuilder func wheelGlass() -> some View {
         #if compiler(>=6.2)
         if #available(macOS 26, *) {
-            glassEffect(.regular, in: .circle)
+            switch wheelGlassTrial {
+            case 1: glassEffect(.clear.tint(Color(nsColor: .windowBackgroundColor).opacity(0.5)), in: .circle)
+            case 2: background(.ultraThinMaterial, in: Circle()).glassEffect(.clear, in: .circle)
+            case 3: background(.thinMaterial, in: Circle()).glassEffect(.clear, in: .circle)
+            default: glassEffect(.regular, in: .circle)
+            }
         } else {
             wheelMaterial()
         }
@@ -368,29 +386,36 @@ extension View {
     }
 }
 
-/// A project on the wheel, drawn like an app: an icon, a name, and a badge only
-/// when it needs you.
-struct ProjectItem: View {
+/// A project's name, under its icon.
+struct ProjectName: View {
+    let session: SessionInfo
+
+    var body: some View {
+        Text(session.projectName)
+            .font(.system(size: 12, weight: .medium))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(width: 104)
+            .offset(y: 30)
+            .accessibilityHidden(true)  // read with the icon
+    }
+}
+
+/// A project drawn like an app, with a badge only when it needs you.
+struct ProjectIcon: View {
     let session: SessionInfo
     let selected: Bool
 
     var body: some View {
-        VStack(spacing: 6) {
-            icon
-                .overlay(alignment: .topTrailing) {
-                    if session.status.needsYou { badge.offset(x: 7, y: -7) }
-                }
-                .scaleEffect(selected ? 1.08 : 1)
-                .animation(.spring(duration: 0.2), value: selected)
-            Text(session.projectName)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-        }
-        .frame(width: 104)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(session.projectName), \(session.status.label)")
+        icon
+            .overlay(alignment: .topTrailing) {
+                if session.status.needsYou { badge.offset(x: 7, y: -7) }
+            }
+            .scaleEffect(selected ? 1.08 : 1)
+            .animation(.spring(duration: 0.2), value: selected)
+            .offset(y: -10)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(session.projectName), \(session.status.label)")
     }
 
     private var icon: some View {
