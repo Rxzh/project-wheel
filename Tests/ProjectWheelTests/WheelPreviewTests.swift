@@ -54,7 +54,7 @@ final class WheelPreviewTests: XCTestCase {
         }
     }
 
-    private func render(_ sessions: [SessionInfo], selected: Int? = nil, dark: Bool = false, to name: String) throws {
+    private func render(_ sessions: [SessionInfo], selected: Int? = nil, dark: Bool = false, overLight: Bool = false, to name: String) throws {
         guard let dir = ProcessInfo.processInfo.environment["WHEEL_PREVIEW_DIR"] else {
             throw XCTSkip("WHEEL_PREVIEW_DIR is not set")
         }
@@ -78,7 +78,7 @@ final class WheelPreviewTests: XCTestCase {
         for w in [back, front] {
             w.isReleasedWhenClosed = false
             w.level = .popUpMenu
-            w.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            w.appearance = NSAppearance(named: dark && !(overLight && w === back) ? .darkAqua : .aqua)
         }
         back.orderFrontRegardless()
         front.makeKeyAndOrderFront(nil)
@@ -94,18 +94,12 @@ final class WheelPreviewTests: XCTestCase {
         shot.waitUntilExit()
     }
 
-    func testTrials() throws {
-        defer { wheelGlassTrial = 0 }
-        for i in 1...3 {
-            wheelGlassTrial = i
-            try render(samples, selected: 1, to: "trial\(i)")
-            try render(samples, selected: 1, dark: true, to: "trial\(i)-dark")
-        }
-    }
-
     func testIdle() throws { try render(samples, to: "idle") }
     func testSelected() throws { try render(samples, selected: 1, to: "selected") }
     func testDark() throws { try render(samples, selected: 1, dark: true, to: "dark") }
+
+    /// The hardest case for the text: light windows behind the dark wheel.
+    func testDarkOverLight() throws { try render(samples, selected: 1, dark: true, overLight: true, to: "dark-over-light") }
 
     func testTwoPages() throws {
         let more = [session("blog", .running), session("dotfiles", .running), session("cv", .running),

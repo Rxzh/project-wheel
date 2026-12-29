@@ -303,7 +303,7 @@ struct WheelView: View {
                 centre.frame(width: 196)
             }
             .frame(width: 2 * WheelController.radius, height: 2 * WheelController.radius)
-            .wheelGlass()
+            .modifier(WheelGlass())
             .overlay {
                 ZStack {
                     lens
@@ -358,29 +358,28 @@ struct WheelView: View {
     private static func angle(ofTurn place: Double) -> Angle { .degrees(place * 360 / Double(WheelSlots.perPage)) }
 }
 
-var wheelGlassTrial = 0
+/// Liquid Glass from macOS 26, a standard material before.
+struct WheelGlass: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
 
-extension View {
-    /// Liquid Glass from macOS 26, a standard material before.
-    @ViewBuilder func wheelGlass() -> some View {
+    func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(macOS 26, *) {
-            switch wheelGlassTrial {
-            case 1: glassEffect(.clear, in: .circle)
-            case 2: glassEffect(.clear.tint(Color(nsColor: .textBackgroundColor).opacity(0.3)), in: .circle)
-            case 3: glassEffect(.clear.tint(Color(nsColor: .textBackgroundColor).opacity(0.6)), in: .circle)
-            default: glassEffect(.regular, in: .circle)
-            }
+            // At this size regular glass turns almost black in the dark: tinted
+            // clear glass lets the desktop through and stays legible.
+            content.glassEffect(colorScheme == .dark ? .clear.tint(Color(nsColor: .textBackgroundColor).opacity(0.6)) : .regular,
+                                in: .circle)
         } else {
-            wheelMaterial()
+            material(content)
         }
         #else
-        wheelMaterial()
+        material(content)
         #endif
     }
 
-    private func wheelMaterial() -> some View {
-        background(.regularMaterial, in: Circle())
+    private func material(_ content: Content) -> some View {
+        content
+            .background(.regularMaterial, in: Circle())
             .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 0.5))
             .shadow(color: .black.opacity(0.25), radius: 28, y: 12)
     }
