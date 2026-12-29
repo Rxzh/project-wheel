@@ -75,7 +75,12 @@ final class WheelState: ObservableObject {
     /// Every place on the wheel, page after page; nil where no project sits.
     @Published var places: [SessionInfo?] = []
     @Published var page = 0
-    @Published var selected: Int?  // place on the current page
+    @Published private(set) var selected: Int?  // place on the current page
+    /// Where the selection sits, in places from 12 o'clock. Runs past a full
+    /// turn, so that going from the last place to the first takes the short way.
+    @Published private(set) var lensPlace = 0
+    private(set) var lensSlides = false
+    @Published var shown = true
     @Published var center: CGPoint = .zero  // in view coordinates (y down)
     /// Set in attach mode: the window that choosing a sector attaches.
     @Published var attaching: CapturedWindow?
@@ -83,6 +88,18 @@ final class WheelState: ObservableObject {
     var sessions: [SessionInfo] { places.compactMap { $0 } }
     var pageCount: Int { max(1, (places.count + WheelSlots.perPage - 1) / WheelSlots.perPage) }
     var selectedSession: SessionInfo? { selected.flatMap { session(at: $0) } }
+
+    func select(_ place: Int?) {
+        guard place != selected else { return }
+        if let place {
+            lensSlides = selected != nil  // otherwise it appears in place
+            let n = WheelSlots.perPage
+            var step = (place - lensPlace) % n
+            if step > n / 2 { step -= n } else if step < -n / 2 { step += n }
+            lensPlace += step
+        }
+        selected = place
+    }
 
     func session(at place: Int, page: Int? = nil) -> SessionInfo? {
         let i = (page ?? self.page) * WheelSlots.perPage + place
@@ -100,6 +117,11 @@ final class WheelPanel: NSPanel {
     private var travel: CGFloat = 0
     private var turned = false
     private var lastStep = Date.distantPast
+
+    // Glass turns into a plain blur in a window that is not key. Being
+    // non-activating, the panel takes the keyboard without changing the active app.
+    override var canBecomeKey: Bool { true }
+    override func keyDown(with event: NSEvent) {}  // no beep
 
     override func sendEvent(_ event: NSEvent) {
         guard event.type == .scrollWheel else { return super.sendEvent(event) }
@@ -120,8 +142,7 @@ final class WheelPanel: NSPanel {
 /// Shows the wheel around the cursor while the hotkey is held; releasing over a
 /// sector switches to that project. A quick tap keeps it open until a click.
 final class WheelController {
-    static let outerRadius: CGFloat = 270
-    static let innerRadius: CGFloat = 128
+    static let radius: CGFloat = 236
 
     private let store: Store
     private let state = WheelState()
@@ -172,12 +193,13 @@ final class WheelController {
         let mouse = NSEvent.mouseLocation
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main else { return }
         let f = screen.frame
-        let r = Self.outerRadius + 16
+        let r = Self.radius + 24
         origin = CGPoint(x: min(max(mouse.x, f.minX + r), f.maxX - r), y: min(max(mouse.y, f.minY + r), f.maxY - r))
         state.places = slots.place(store.sorted)
         slots.save()
         state.page = 0
-        state.selected = nil
+        state.select(nil)
+        state.shown = false
         state.attaching = attaching
         state.center = CGPoint(x: origin.x - f.minX, y: f.maxY - origin.y)
         self.sticky = sticky
@@ -192,8 +214,12 @@ final class WheelController {
         p.contentView = NSHostingView(rootView: WheelView(state: state, onClick: { [weak self] in self?.commit() }))
         p.onScroll = { [weak self] step in self?.turnPage(step, wrap: false) }
         p.setFrame(f, display: true)
-        p.orderFrontRegardless()
+        p.ignoresMouseEvents = false  // else clicks go through the clear parts
+        p.alphaValue = 0
+        p.makeKeyAndOrderFront(nil)
         panel = p
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.12; p.animator().alphaValue = 1 }
+        DispatchQueue.main.async { [state] in state.shown = true }
 
         // With and without the modifiers: they are down while the wheel is held
         // open, and up once a quick tap has left it open.
@@ -212,7 +238,7 @@ final class WheelController {
         let n = state.pageCount
         let next = wrap ? (state.page + step + n) % n : min(max(state.page + step, 0), n - 1)
         guard panel != nil, next != state.page else { return }
-        state.page = next
+        withAnimation(.easeOut(duration: 0.15)) { state.page = next }
         track()
     }
 
@@ -220,7 +246,7 @@ final class WheelController {
         let m = NSEvent.mouseLocation
         let place = Self.place(dx: m.x - origin.x, dy: m.y - origin.y)
         let sel = place.flatMap { state.session(at: $0) == nil ? nil : $0 }
-        if sel != state.selected { state.selected = sel }
+        state.select(sel)
     }
 
     /// The place aimed at, from the offset to the wheel's centre (y up). Place 0
@@ -232,7 +258,9 @@ final class WheelController {
     }
 
     private func commit() {
-        if let s = state.selectedSession {
+        let chosen = state.selectedSession
+        hide()  // first, so that the keyboard is free for the window brought forward
+        if let s = chosen {
             if let w = state.attaching {
                 // Attaching again is a no-op, never a detach: a retry after a
                 // doubt must not silently undo the attachment.
@@ -242,7 +270,6 @@ final class WheelController {
                 Switcher.focus(s)
             }
         }
-        hide()
     }
 
     private func hide() {
@@ -255,152 +282,167 @@ final class WheelController {
     }
 }
 
+/// One disc of glass: the projects around it, what they want in the middle.
+/// Follows the system appearance; only badges and project icons are coloured.
 struct WheelView: View {
     @ObservedObject var state: WheelState
     @ObservedObject var windows = WindowManager.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let onClick: () -> Void
+
+    static let orbit: CGFloat = 172
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.3)
+            // Barely there: sets the wheel apart without hiding the work behind.
+            Color.black.opacity(0.08)
             ZStack {
+                lens
                 ForEach(0..<WheelSlots.perPage, id: \.self) { i in
                     if let s = state.session(at: i) {
-                        SectorView(session: s, place: i, selected: state.selected == i, dimmed: state.selected != nil && state.selected != i)
-                    } else {
-                        SectorShape(place: i, inner: WheelController.innerRadius + 6, outer: WheelController.outerRadius)
-                            .fill(.black.opacity(0.28))
+                        let a = Self.angle(ofTurn: Double(i))
+                        ProjectItem(session: s, selected: state.selected == i)
+                            .offset(x: Self.orbit * sin(a.radians), y: -Self.orbit * cos(a.radians))
+                            .id(s.id)
+                            .transition(.opacity)
                     }
                 }
-                WheelHub {
-                    if let w = state.attaching {
-                        AttachCard(window: w, current: windows.project(of: w), target: state.selectedSession)
-                    } else if let s = state.selectedSession {
-                        ReminderCard(session: s, attached: windows.count(for: s.projectKey))
-                    } else {
-                        SummaryCard(sessions: state.sessions)
-                    }
-                }
-                if state.pageCount > 1 {
-                    PageDots(state: state).offset(y: WheelController.innerRadius - 24)
-                }
+                centre.frame(width: 196)
+                if state.pageCount > 1 { PageDots(state: state).offset(y: 108) }
             }
-            .frame(width: 2 * WheelController.outerRadius, height: 2 * WheelController.outerRadius)
+            .frame(width: 2 * WheelController.radius, height: 2 * WheelController.radius)
+            .wheelGlass()
+            .scaleEffect(state.shown || reduceMotion ? 1 : 0.9)
+            .animation(.spring(duration: 0.28, bounce: 0.2), value: state.shown)
             .position(state.center)
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: onClick)
-        .environment(\.colorScheme, .dark)
+    }
+
+    /// Slides around the wheel to the project aimed at.
+    private var lens: some View {
+        let a = Self.angle(ofTurn: Double(state.lensPlace))
+        return RoundedRectangle(cornerRadius: 28, style: .continuous)
+            .fill(.primary.opacity(0.09))
+            .frame(width: 112, height: 96)
+            .rotationEffect(-a)
+            .offset(y: -Self.orbit)
+            .rotationEffect(a)
+            .animation(state.lensSlides && !reduceMotion ? .spring(duration: 0.25, bounce: 0.15) : nil, value: state.lensPlace)
+            .opacity(state.selected == nil ? 0 : 1)
+            .animation(.easeOut(duration: 0.12), value: state.selected == nil)
+    }
+
+    @ViewBuilder private var centre: some View {
+        if let w = state.attaching {
+            AttachCard(window: w, current: windows.project(of: w), target: state.selectedSession)
+        } else if let s = state.selectedSession {
+            ReminderCard(session: s, attached: windows.count(for: s.projectKey))
+        } else {
+            SummaryCard(sessions: state.sessions)
+        }
+    }
+
+    private static func angle(ofTurn place: Double) -> Angle { .degrees(place * 360 / Double(WheelSlots.perPage)) }
+}
+
+extension View {
+    /// Liquid Glass from macOS 26, a standard material before.
+    @ViewBuilder func wheelGlass() -> some View {
+        #if compiler(>=6.2)
+        if #available(macOS 26, *) {
+            glassEffect(.regular, in: .circle)
+        } else {
+            wheelMaterial()
+        }
+        #else
+        wheelMaterial()
+        #endif
+    }
+
+    private func wheelMaterial() -> some View {
+        background(.regularMaterial, in: Circle())
+            .overlay(Circle().strokeBorder(.white.opacity(0.25), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.25), radius: 28, y: 12)
     }
 }
 
-struct SectorShape: Shape {
-    let start: Double, end: Double  // radians, clockwise from 12 o'clock
-    let inner: CGFloat, outer: CGFloat
-
-    /// The sector of a place on the wheel, centred on its compass direction.
-    init(place: Int, inner: CGFloat, outer: CGFloat) {
-        let width = 2 * Double.pi / Double(WheelSlots.perPage)
-        start = (Double(place) - 0.5) * width
-        end = start + width
-        self.inner = inner
-        self.outer = outer
-    }
-
-    func path(in rect: CGRect) -> Path {
-        let c = CGPoint(x: rect.midX, y: rect.midY)
-        // Half the gap as a distance, so that it is as wide at the rim as at the hub.
-        let gap = 2.5
-        let gi = gap / inner, go = gap / outer
-        func angle(_ a: Double) -> Angle { Angle(radians: a - .pi / 2) }
-        var p = Path()
-        p.addArc(center: c, radius: outer, startAngle: angle(start + go), endAngle: angle(end - go), clockwise: false)
-        p.addArc(center: c, radius: inner, startAngle: angle(end - gi), endAngle: angle(start + gi), clockwise: true)
-        p.closeSubpath()
-        return p
-    }
-}
-
-/// Colour is kept for what matters: the status. The project's own colour only
-/// fills its disc, so that a green project never reads as a running one.
-struct SectorView: View {
+/// A project on the wheel, drawn like an app: an icon, a name, and a badge only
+/// when it needs you.
+struct ProjectItem: View {
     let session: SessionInfo
-    let place: Int
     let selected: Bool
-    let dimmed: Bool
 
     var body: some View {
-        let status = session.status
-        let inner = WheelController.innerRadius + 6
-        let outer = WheelController.outerRadius + (selected ? 12 : 0)
-        let shape = SectorShape(place: place, inner: inner, outer: outer)
-        let mid = Double(place) * 2 * .pi / Double(WheelSlots.perPage)
-        let labelR = (inner + WheelController.outerRadius) / 2 - 1
-        ZStack {
-            shape.fill(.ultraThinMaterial)
-            shape.fill(.black.opacity(0.5))
-            if status.needsYou { shape.fill(status.color.opacity(0.2)) }
-            if selected { shape.fill(.white.opacity(0.2)) }
-            // Status rim: the thing to read at a glance.
-            SectorShape(place: place, inner: outer - (status.needsYou ? 7 : 3), outer: outer)
-                .fill(status.color.opacity(status.needsYou ? 1 : 0.6))
-            VStack(spacing: 4) {
-                Text(String(session.projectName.prefix(1)).uppercased())
-                    .font(.system(size: 20, weight: .bold, design: .rounded))
-                    .frame(width: 38, height: 38)
-                    .background(session.projectColor, in: Circle())
-                    .foregroundStyle(.black.opacity(0.75))
-                Text(session.projectName)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .minimumScaleFactor(0.85)
-                    .foregroundStyle(.white)
-                HStack(spacing: 4) {
-                    Image(systemName: status.symbol).font(.system(size: 9, weight: .bold))
-                    Text(status.shortLabel).font(.system(size: 11, weight: status.needsYou ? .semibold : .regular))
+        VStack(spacing: 6) {
+            icon
+                .overlay(alignment: .topTrailing) {
+                    if session.status.needsYou { badge.offset(x: 7, y: -7) }
                 }
-                .foregroundStyle(status.needsYou ? status.color : Color.white.opacity(0.65))
+                .scaleEffect(selected ? 1.08 : 1)
+                .animation(.spring(duration: 0.2), value: selected)
+            Text(session.projectName)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.primary)
                 .lineLimit(1)
-            }
-            .frame(width: 108)
-            .offset(x: labelR * sin(mid), y: -labelR * cos(mid))
-            .opacity(dimmed ? 0.7 : 1)
+                .truncationMode(.middle)
         }
-        .animation(.easeOut(duration: 0.1), value: selected)
+        .frame(width: 104)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(session.projectName), \(session.status.label)")
+    }
+
+    private var icon: some View {
+        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+        return Group {
+            if session.isFree {
+                Image(systemName: "macwindow").font(.system(size: 22, weight: .medium))
+            } else {
+                Text(String(session.projectName.prefix(1)).uppercased()).font(.system(size: 23, weight: .semibold))
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(width: 52, height: 52)
+        .background(session.iconGradient, in: shape)
+        .overlay(shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.45), .clear], startPoint: .top, endPoint: .center),
+                                    lineWidth: 0.8))
+        .shadow(color: .black.opacity(0.18), radius: 3, y: 2)
+    }
+
+    /// The symbol says the status without relying on its colour.
+    private var badge: some View {
+        Image(systemName: session.status.symbol)
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 20, height: 20)
+            .background(session.status.color, in: Circle())
+            .shadow(color: .black.opacity(0.25), radius: 1.5, y: 1)
+    }
+}
+
+extension SessionInfo {
+    /// The project's hue, deep enough for a white letter: greens and yellows
+    /// look brighter than the others at the same brightness.
+    var iconGradient: LinearGradient {
+        if isFree { return LinearGradient(colors: [Color(white: 0.62), Color(white: 0.44)], startPoint: .top, endPoint: .bottom) }
+        let dim = (0.11...0.55).contains(projectHue) ? 0.84 : 1
+        return LinearGradient(colors: [Color(hue: projectHue, saturation: 0.52, brightness: 0.98 * dim),
+                                       Color(hue: projectHue, saturation: 0.74, brightness: 0.8 * dim)],
+                              startPoint: .top, endPoint: .bottom)
     }
 }
 
 extension SessionStatus {
-    /// Says the status without relying on its colour.
     var symbol: String {
         switch self {
         case .needsPermission: return "hand.raised.fill"
         case .waiting: return "arrowshape.turn.up.left.fill"
-        case .failed: return "exclamationmark.triangle.fill"
+        case .failed: return "exclamationmark"
         case .running: return "play.fill"
         case .background: return "hourglass"
         case .free: return "macwindow"
         }
-    }
-
-    /// Fits in a sector.
-    var shortLabel: String { self == .needsPermission ? "Permission" : label }
-}
-
-/// The disc in the middle of the wheel.
-struct WheelHub<Content: View>: View {
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        let side = 2 * WheelController.innerRadius - 4
-        content
-            .foregroundStyle(.white)
-            .padding(.horizontal, 26)
-            .padding(.vertical, 34)
-            .frame(width: side, height: side)
-            .background(.black.opacity(0.55), in: Circle())
-            .background(.ultraThinMaterial, in: Circle())
     }
 }
 
@@ -411,34 +453,36 @@ struct SummaryCard: View {
     var body: some View {
         let waiting = sessions.filter { $0.status.needsYou }.count
         let running = sessions.filter { $0.status == .running || $0.status == .background }.count
-        VStack(spacing: 4) {
-            if sessions.isEmpty {
-                Text("Aucun projet actif").foregroundStyle(.white.opacity(0.7))
-            } else if waiting > 0 {
-                Text("\(waiting)").font(.system(size: 48, weight: .bold, design: .rounded))
-                Text(waiting == 1 ? "projet t'attend" : "projets t'attendent").font(.system(size: 14, weight: .medium))
-            } else {
-                Image(systemName: "checkmark").font(.system(size: 30, weight: .bold)).padding(.bottom, 4)
-                Text("Rien ne t'attend").font(.system(size: 14, weight: .medium))
+        VStack(spacing: 5) {
+            Group {
+                if sessions.isEmpty {
+                    Text("Aucun projet actif")
+                } else if waiting == 0 {
+                    Text("Rien ne t'attend")
+                } else {
+                    Text(waiting == 1 ? "1 projet t'attend" : "\(waiting) projets t'attendent")
+                }
             }
+            .font(.system(size: 17, weight: .semibold))
             if running > 0 {
-                Text("\(running) en cours").font(.system(size: 12)).foregroundStyle(.white.opacity(0.65))
+                Text("\(running) en cours").font(.system(size: 13)).foregroundStyle(.secondary)
             }
         }
     }
 }
 
-/// One dot per page, in the colour of the most urgent project waiting there.
+/// One dot per page. Another page's dot takes the colour of the most urgent
+/// project waiting there.
 struct PageDots: View {
     @ObservedObject var state: WheelState
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
             ForEach(0..<state.pageCount, id: \.self) { page in
                 let urgent = state.sessions(onPage: page).map(\.status).filter(\.needsYou).min { $0.rawValue < $1.rawValue }
-                Capsule()
-                    .fill((urgent?.color ?? .white).opacity(page == state.page || urgent != nil ? 1 : 0.4))
-                    .frame(width: page == state.page ? 16 : 7, height: 7)
+                Circle()
+                    .fill(page == state.page ? Color.primary : urgent?.color ?? Color.primary.opacity(0.25))
+                    .frame(width: 7, height: 7)
             }
         }
         .accessibilityElement()
@@ -452,69 +496,72 @@ struct ReminderCard: View {
     let attached: Int
 
     var body: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 5) {
-                if !session.isFree { AgentBadge(agent: session.agent) }
-                Text(session.projectName).font(.system(size: 17, weight: .bold)).lineLimit(1).minimumScaleFactor(0.75)
-            }
-            .padding(.horizontal, 10)
-            HStack(spacing: 5) {
-                Image(systemName: session.status.symbol).font(.system(size: 10, weight: .bold))
+        VStack(spacing: 5) {
+            Text(session.projectName)
+                .font(.system(size: 17, weight: .semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            HStack(spacing: 6) {
+                Circle().fill(session.status.color).frame(width: 8, height: 8)
                 Text(session.isFree ? session.status.label
-                     : "\(session.status.label) · \(SessionRow.elapsed(since: session.statusSince, now: Date()))")
-                    .font(.system(size: 12, weight: .medium))
+                     : "\(session.status.label), \(SessionRow.elapsed(since: session.statusSince, now: Date()))")
+                    .font(.system(size: 13))
             }
-            .foregroundStyle(session.status.color)
             if !session.reminder.isEmpty {
                 Text(session.reminder)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .lineLimit(4)
+                    .padding(.top, 4)
             }
-            HStack(spacing: 10) {
-                if !session.isLocal { Label(session.host, systemImage: "network").lineLimit(1) }
-                if attached > 0 {
-                    Label("\(attached)", systemImage: "macwindow.on.rectangle")
-                        .accessibilityLabel(attached == 1 ? "1 fenêtre rattachée" : "\(attached) fenêtres rattachées")
+            if !session.isLocal || attached > 0 {
+                HStack(spacing: 10) {
+                    if !session.isLocal { Label(session.host, systemImage: "network").lineLimit(1) }
+                    if attached > 0 {
+                        Label("\(attached)", systemImage: "macwindow.on.rectangle")
+                            .accessibilityLabel(attached == 1 ? "1 fenêtre rattachée" : "\(attached) fenêtres rattachées")
+                    }
                 }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .padding(.top, 3)
             }
-            .font(.system(size: 11))
-            .foregroundStyle(.white.opacity(0.65))
         }
     }
 }
 
 /// Centre of the wheel in attach mode: which window is being attached, where it
-/// is now, and what releasing over the selected sector will do.
+/// is now, and what releasing over the selected project will do.
 struct AttachCard: View {
     let window: CapturedWindow
     let current: String?  // project key the window belongs to, if any
     let target: SessionInfo?
 
     var body: some View {
-        VStack(spacing: 6) {
-            Image(systemName: "macwindow.badge.plus").font(.system(size: 22))
-            Text(window.app).font(.system(size: 16, weight: .bold)).lineLimit(1)
+        VStack(spacing: 5) {
+            Group {
+                if let t = target {
+                    Text(t.projectKey == current ? "Déjà rattachée à \(t.projectName)" : "Rattacher à \(t.projectName)")
+                } else {
+                    Text("Choisis un projet")
+                }
+            }
+            .font(.system(size: 17, weight: .semibold))
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+            Label(window.app, systemImage: "macwindow").font(.system(size: 13)).lineLimit(1)
             if !window.title.isEmpty {
                 Text(window.title)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.85))
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
             }
             Text(current.map { "Rattachée à " + Self.name(ofKey: $0) } ?? "Rattachée à aucun projet")
                 .font(.system(size: 11))
-                .foregroundStyle(.white.opacity(0.65))
-            Group {
-                if let t = target {
-                    Text(t.projectKey == current ? "Déjà rattachée à \(t.projectName)" : "→ \(t.projectName)")
-                } else {
-                    Text("Choisis un projet")
-                }
-            }
-            .font(.system(size: 13, weight: .semibold))
-            .lineLimit(1)
+                .foregroundStyle(.secondary)
+                .padding(.top, 3)
         }
     }
 

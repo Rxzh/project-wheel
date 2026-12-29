@@ -74,6 +74,19 @@ final class WheelSlotsTests: XCTestCase {
         XCTAssertEqual(ids(again.place([session("b"), session("a")])), before)
     }
 
+    func testTheSelectionTakesTheShortWayRound() {
+        let state = WheelState()
+        state.select(7)
+        XCTAssertEqual(state.lensPlace, -1)
+        state.select(0)
+        XCTAssertEqual(state.lensPlace, 0)
+        state.select(3)
+        state.select(6)
+        XCTAssertEqual(state.lensPlace, 6)
+        state.select(1)
+        XCTAssertEqual(state.lensPlace, 9)
+    }
+
     func testAiming() {
         XCTAssertNil(WheelController.place(dx: 10, dy: 10))
         XCTAssertEqual(WheelController.place(dx: 0, dy: 100), 0)

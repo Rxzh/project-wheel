@@ -54,6 +54,8 @@ Codex misses SessionEnd.
   A dot per page at the bottom of the centre takes the colour of the most urgent
   project waiting there. A project on a later page moves up when an earlier page
   has room. Esc closes the wheel.
+  The wheel is drawn in Liquid Glass on macOS 26 and later, in a standard blurred
+  material before.
 - **Attached windows.** ⌃⌥A captures the frontmost window and opens the wheel in
   attach mode: the centre names the window (app, title, current project) and
   choosing a sector attaches it to that project (choosing its current project

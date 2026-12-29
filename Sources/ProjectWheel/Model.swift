@@ -95,10 +95,12 @@ struct SessionInfo: Identifiable {
     var projectKey: String { isFree ? id : (isLocal ? "local:" : "remote:") + cwd }
 
     /// Stable per-project hue so a project always has the same colour.
-    var projectColor: Color {
+    var projectColor: Color { Color(hue: projectHue, saturation: 0.55, brightness: 0.85) }
+
+    var projectHue: Double {
         var h: UInt32 = 2166136261
         for b in (isFree ? id : host + cwd).utf8 { h = (h ^ UInt32(b)) &* 16777619 }
-        return Color(hue: Double(h % 360) / 360.0, saturation: 0.55, brightness: 0.85)
+        return Double(h % 360) / 360.0
     }
 
     /// The one line that best reminds you what is pending.

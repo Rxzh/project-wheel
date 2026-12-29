@@ -237,7 +237,7 @@ final class EditState: ObservableObject {
     @Published var newName = ""
 }
 
-struct AgentBadge: View {
+private struct AgentBadge: View {
     let agent: AgentKind
 
     // The menu bar templates have different amounts of transparent padding.

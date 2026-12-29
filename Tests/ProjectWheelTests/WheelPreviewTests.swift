@@ -32,56 +32,70 @@ final class WheelPreviewTests: XCTestCase {
         ]
     }
 
-    private func render(_ state: WheelState, to name: String) throws {
+    /// Something to see through the glass.
+    private var desktop: some View {
+        ZStack {
+            LinearGradient(colors: [Color(red: 0.56, green: 0.81, blue: 1), Color(red: 1, green: 0.7, blue: 0.54),
+                                    Color(red: 0.43, green: 0.49, blue: 1)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(0..<10, id: \.self) { i in
+                    Capsule().fill(i % 3 == 1 ? Color.blue.opacity(0.6) : .gray.opacity(0.4)).frame(width: i % 3 == 1 ? 180 : 290, height: 9)
+                }
+            }
+            .padding(24)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+            .offset(x: -110, y: -80)
+        }
+    }
+
+    private func render(_ sessions: [SessionInfo], selected: Int? = nil, dark: Bool = false, to name: String) throws {
         guard let dir = ProcessInfo.processInfo.environment["WHEEL_PREVIEW_DIR"] else {
             throw XCTSkip("WHEEL_PREVIEW_DIR is not set")
         }
-        state.center = CGPoint(x: Self.side / 2, y: Self.side / 2)
-        let view = ZStack {
-            LinearGradient(colors: [Color(red: 0.36, green: 0.47, blue: 0.62), Color(red: 0.75, green: 0.62, blue: 0.55)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            WheelView(state: state, onClick: {})
-        }.frame(width: Self.side, height: Self.side)
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-
-        // On screen, for the real materials.
-        let window = NSWindow(contentRect: NSRect(x: 60, y: 60, width: Self.side, height: Self.side),
-                              styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.level = .popUpMenu
-        window.contentView = NSHostingView(rootView: view)
-        window.orderFrontRegardless()
-        RunLoop.main.run(until: Date().addingTimeInterval(1))
-        let shot = Process()
-        shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-        shot.arguments = ["-x", "-o", "-l\(window.windowNumber)", dir + "/\(name)-screen.png"]
-        try shot.run()
-        shot.waitUntilExit()
-        window.orderOut(nil)
-
-        // Off screen, in case the screen cannot be captured.
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 2
-        let image = try XCTUnwrap(renderer.cgImage)
-        let png = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
-        try png.write(to: URL(fileURLWithPath: dir + "/\(name).png"))
-    }
-
-    private func state(_ sessions: [SessionInfo], selected: Int? = nil) -> WheelState {
         var slots = WheelSlots()
         let state = WheelState()
         state.places = slots.place(sessions)
-        state.selected = selected
-        return state
+        state.select(selected)
+        state.center = CGPoint(x: Self.side / 2, y: Self.side / 2)
+
+        // Two windows, as in real use: the glass has to show what is behind its own.
+        let screen = try XCTUnwrap(NSScreen.main).frame
+        let frame = NSRect(x: 60, y: 40, width: Self.side, height: Self.side)
+        let back = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        back.contentView = NSHostingView(rootView: desktop)
+        let front = WheelPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        front.isOpaque = false
+        front.backgroundColor = .clear
+        front.hasShadow = false
+        front.contentView = NSHostingView(rootView: WheelView(state: state, onClick: {}))
+        for w in [back, front] {
+            w.isReleasedWhenClosed = false
+            w.level = .popUpMenu
+            w.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        }
+        back.orderFrontRegardless()
+        front.makeKeyAndOrderFront(nil)
+        defer { front.orderOut(nil); back.orderOut(nil) }
+        if !front.isKeyWindow { print("\(name): not key, so the glass is drawn as a plain blur") }
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
+
+        let shot = Process()
+        shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        let top = screen.maxY - frame.maxY
+        shot.arguments = ["-x", "-R\(Int(frame.minX)),\(Int(top)),\(Int(Self.side)),\(Int(Self.side))", dir + "/\(name).png"]
+        try shot.run()
+        shot.waitUntilExit()
     }
 
-    func testIdle() throws { try render(state(samples), to: "idle") }
-
-    func testSelected() throws { try render(state(samples, selected: 1), to: "selected") }
+    func testIdle() throws { try render(samples, to: "idle") }
+    func testSelected() throws { try render(samples, selected: 1, to: "selected") }
+    func testDark() throws { try render(samples, selected: 1, dark: true, to: "dark") }
 
     func testTwoPages() throws {
         let more = [session("blog", .running), session("dotfiles", .running), session("cv", .running),
                     session("budget", .failed), session("recettes", .running)]
-        try render(state(samples + more), to: "two-pages")
+        try render(samples + more, to: "two-pages")
     }
 }
