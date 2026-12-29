@@ -366,9 +366,9 @@ extension View {
         #if compiler(>=6.2)
         if #available(macOS 26, *) {
             switch wheelGlassTrial {
-            case 1: glassEffect(.clear.tint(Color(nsColor: .windowBackgroundColor).opacity(0.5)), in: .circle)
-            case 2: background(.ultraThinMaterial, in: Circle()).glassEffect(.clear, in: .circle)
-            case 3: background(.thinMaterial, in: Circle()).glassEffect(.clear, in: .circle)
+            case 1: glassEffect(.clear, in: .circle)
+            case 2: glassEffect(.clear.tint(Color(nsColor: .textBackgroundColor).opacity(0.3)), in: .circle)
+            case 3: glassEffect(.clear.tint(Color(nsColor: .textBackgroundColor).opacity(0.6)), in: .circle)
             default: glassEffect(.regular, in: .circle)
             }
         } else {
